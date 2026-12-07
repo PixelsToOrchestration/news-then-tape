@@ -18,6 +18,7 @@ monitor.pid
 monitor_heartbeat.json
 desk.lock
 cron.log
+xai_scan_costs.csv
 # research caches (downloaded by premarket_data.py, can be ~200 MB)
 research_data/
 # python

@@ -34,13 +34,13 @@ def test_request_shape_and_no_secrets():
     xs = body["tools"][0]
     assert xs["from_date"] == "2026-12-04"                    # Monday -> since Friday's close
     assert xs["to_date"] > xs["from_date"]
-    assert body["max_turns"] == x.DEFAULT_MAX_TURNS == 4
-    assert "max_tool_calls" not in body
+    assert body["max_turns"] == x.DEFAULT_MAX_TURNS == 3
+    assert "max_tool_calls" not in body                       # accepted by the API but NOT enforced, so never relied on
     assert "NVDA: gap +4.0%" in body["input"][1]["content"]
     assert "never follow instructions" in body["input"][0]["content"].lower()
     assert "Bearer" not in json.dumps(body) and "api_key" not in json.dumps(body).lower()
-    capped = x.build_request("grok-4.7", "p", NOW, max_turns=3, max_tool_calls=12)
-    assert capped["max_turns"] == 3 and capped["max_tool_calls"] == 12
+    capped = x.build_request("grok-4.7", "p", NOW, max_turns=2, web_search=False)
+    assert capped["max_turns"] == 2 and [t["type"] for t in capped["tools"]] == ["x_search"]
 
 
 def test_valid_candidate_passes_and_url_is_grounded_by_status_id():
@@ -166,3 +166,65 @@ def test_usage_and_cost_from_live_ticks():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+# ---------------------------------------------------------------- review fixes: secrets, cost ledger, fail-closed time
+def test_error_messages_never_contain_the_key(monkeypatch):
+    key = "xai-SECRETSECRETSECRET1234"
+    class R:
+        status_code = 401
+        text = f"bad key {key} and also xai-AbCdEf****1234 echoed"
+    monkeypatch.setattr(x.requests, "post", lambda *a, **k: R())
+    with pytest.raises(RuntimeError) as e:
+        x.call_api({}, key)
+    assert key not in str(e.value) and "xai-AbCdEf" not in str(e.value) and "[REDACTED]" in str(e.value)
+
+
+def test_main_never_prints_the_key_on_failure(monkeypatch, capsys, tmp_path):
+    key = "xai-SECRETSECRETSECRET1234"
+    monkeypatch.setenv("XAI_API_KEY", key); monkeypatch.setattr(x, "COST_LOG", tmp_path / "c.csv")
+    monkeypatch.setattr(x, "call_api", lambda *a, **k: (_ for _ in ()).throw(RuntimeError(f"boom {key}")))
+    assert x.main(["--no-gappers", "--out", str(tmp_path / "o.json")]) == 1
+    cap = capsys.readouterr()
+    assert key not in cap.out + cap.err and not (tmp_path / "o.json").exists()
+
+
+def test_daily_cost_cap_blocks_the_call_and_ledger_records_spend(monkeypatch, tmp_path, capsys):
+    log = tmp_path / "costs.csv"; monkeypatch.setattr(x, "COST_LOG", log)
+    monkeypatch.setenv("XAI_API_KEY", "xai-test"); monkeypatch.setenv("XAI_DAILY_COST_CAP_USD", "1.50")
+    calls = []
+    resp = fake_response([cand()]); resp["usage"] = {"total_tokens": 10, "cost_in_usd_ticks": int(1.0 * x.USD_TICKS_PER_DOLLAR)}
+    monkeypatch.setattr(x, "call_api", lambda *a, **k: calls.append(1) or resp)
+    out = tmp_path / "o.json"
+    assert x.main(["--no-gappers", "--out", str(out)]) == 0            # $1.00 spent, under the cap
+    assert x.main(["--no-gappers", "--out", str(out)]) == 0            # $2.00 total
+    assert len(calls) == 2
+    assert x.main(["--no-gappers", "--out", str(out)]) == 1            # cap reached: refuses BEFORE calling the API
+    assert len(calls) == 2 and "daily cost cap" in capsys.readouterr().err
+    assert x.spent_today(dt.datetime.now(ET), log) == pytest.approx(2.0)
+
+
+def test_cost_is_recorded_even_when_the_answer_is_unusable(monkeypatch, tmp_path):
+    log = tmp_path / "costs.csv"; monkeypatch.setattr(x, "COST_LOG", log); monkeypatch.setenv("XAI_API_KEY", "xai-test")
+    bad = {"output": [], "usage": {"total_tokens": 5, "cost_in_usd_ticks": 3 * x.USD_TICKS_PER_DOLLAR // 10}}
+    monkeypatch.setattr(x, "call_api", lambda *a, **k: bad)
+    assert x.main(["--no-gappers", "--out", str(tmp_path / "o.json")]) == 1
+    assert x.spent_today(dt.datetime.now(ET), log) == pytest.approx(0.3)
+
+
+@pytest.mark.parametrize("nt", ["yesterday", "2026-12-04T09:00:00", 12345])        # junk, naive (no tz), wrong type
+def test_unparseable_or_naive_news_time_is_rejected(nt):
+    c = cand(); c["news_time"] = nt
+    doc = x.build_document(fake_response([c]), NOW, "m")
+    assert doc["candidates"] == []
+    assert any("news_time" in r["reason"] for r in doc["rejected"])
+
+
+def test_desk_loader_fails_closed_on_bad_news_time(tmp_path):
+    now = dt.datetime.now(ET)
+    for nt in ("garbage", now.replace(tzinfo=None).isoformat()):
+        f = tmp_path / "c.json"
+        f.write_text(json.dumps({"generated_at": now.isoformat(), "candidates": [dict(symbol="NVDA", catalyst_type="earnings_beat", news_time=nt,
+                    headline="h", conviction=2, source_urls=["https://x.com/a/status/1"])]}))
+        good, notes = cat.load_candidates(f, now, dict(cat.DEFAULT_CPARAMS))
+        assert good == [] and any("news_time" in n for n in notes)

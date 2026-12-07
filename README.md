@@ -88,7 +88,7 @@ Files: `strategy.py` (rules, floor, sizing), `signals.py` (trend signals), `cata
 Requirements: **Linux** (the monitor uses `fcntl` and `/proc`; the rest is portable but untested elsewhere), Python 3.13 (developed and tested on 3.13; other versions are untested), an Alpaca **paper** account, optionally an xAI API key.
 
 ```bash
-git clone <this repo> && cd <this repo>
+git clone https://github.com/sharmmad/news-then-tape.git && cd news-then-tape
 python3 -m venv venv && venv/bin/pip install -r requirements.txt pytest
 cp .env.example .env            # fill in your PAPER keys (and XAI_API_KEY for the scan). Never commit .env
 set -a; source .env; set +a
@@ -97,13 +97,13 @@ venv/bin/python -m pytest -q    # offline, no keys needed
 venv/bin/python run_daily.py --dry-run --force-open     # reads Alpaca, places nothing, writes nothing
 ```
 
-Config is **environment variables only** (`.env.example`): `ALPACA_PAPER_KEY_ID`, `ALPACA_PAPER_SECRET_KEY`, optional `XAI_API_KEY`, `XAI_MODEL`, `XAI_MAX_TURNS`, `XAI_MAX_TOOL_CALLS`, `MONITOR_POLL_SEC`. Keys are never printed or written to files. `state.json` holds your desk's live state and is git-ignored; `state.example.json` is the clean template.
+Config is **environment variables only** (`.env.example`): `ALPACA_PAPER_KEY_ID`, `ALPACA_PAPER_SECRET_KEY`, optional `XAI_API_KEY`, `XAI_MODEL`, `XAI_MAX_TURNS`, `XAI_WEB_SEARCH`, `XAI_DAILY_COST_CAP_USD`, `XAI_COST_WARN_USD`, `MONITOR_POLL_SEC`. Keys are never printed or written to files. `state.json` holds your desk's live state and is git-ignored; `state.example.json` is the clean template.
 
 ### Where the catalysts come from: Grok live search on X
 
 The catalyst sleeve needs a `catalyst_candidates.json` each morning. Plain Python can't read X, so there are two interchangeable sources that write the **same file schema**:
 
-1. **`xai_catalyst_scan.py` (standalone).** One call to the xAI Responses API (`POST https://api.x.ai/v1/responses`) with the server-side `x_search` (and `web_search`) tools; Grok runs the X searches. The script gives it the selection rules from `CATALYST_PLAYBOOK.md`, then **validates the answer in code**: symbol in the universe, long only, allowed catalyst type, conviction 1–3, at most 5, and every source URL must be one the API actually returned as a citation or a tool source (a candidate with no grounded URL is rejected). Output feeds `run_daily.py --catalysts` unchanged. X posts are treated as untrusted data. **Status:** checked with one live call on 2026-12-07 (model `grok-4.7`): request shape, tool names, and citation validation all worked. The live payload had no top-level `citations` field; URLs arrived as message annotations and on `web_search_call` sources (covered in `test_xai_scan.py`). A 3-turn scan in that test used about 458k tokens and 24 tool calls and cost about **$1.05**, because the prompt crossed Grok 4.7's 200k long-context threshold (higher token rates). Default `XAI_MAX_TURNS` is 4; optionally set `XAI_MAX_TOOL_CALLS` to cap spend. Check the [pricing page](https://docs.grok.com/developers/pricing).
+1. **`xai_catalyst_scan.py` (standalone).** One call to the xAI Responses API (`POST https://api.x.ai/v1/responses`) with the server-side `x_search` (and `web_search`) tools; Grok runs the X searches. The script gives it the selection rules from `CATALYST_PLAYBOOK.md`, then **validates the answer in code**: symbol in the universe, long only, allowed catalyst type, conviction 1–3, at most 5, and every source URL must be one the API actually returned as a citation or a tool source (a candidate with no grounded URL is rejected). Output feeds `run_daily.py --catalysts` unchanged. X posts are treated as untrusted data. **Status:** checked with one live call on 2026-12-07 (model `grok-4.7`): request shape, tool names, and citation validation all worked. The live payload had no top-level `citations` field; URLs arrived as message annotations and on `web_search_call` sources (covered in `test_xai_scan.py`). A 3-turn scan in that test used about 458k tokens and 24 tool calls and cost about **$1.05**, because the prompt crossed Grok 4.7's 200k long-context threshold (higher token rates). Spend guards: `XAI_MAX_TURNS` (default 3, the setting that was measured) bounds the rounds of tool use; a client-side ledger (`xai_scan_costs.csv`, git-ignored) records the API-reported cost of every call and **refuses to start a scan once today's recorded cost reaches `XAI_DAILY_COST_CAP_USD` (default $3)**; a warning prints if one scan costs more than `XAI_COST_WARN_USD` (default $2); `XAI_WEB_SEARCH=0` drops the web-search tool (unmeasured). The API's `max_tool_calls` parameter is deliberately not used: in a live check it was accepted but **not enforced** (5 searches ran with a cap of 2). Error messages are scrubbed of the key. Check the [pricing page](https://docs.grok.com/developers/pricing).
 2. **A Grok Bot routine** that follows `CATALYST_PLAYBOOK.md` with its X connector: see `GROK_BOT_ROUTINE.md`.
 
 Either way the candidates are only *proposals*; `catalyst.py` still requires the tape to confirm them.
@@ -125,7 +125,7 @@ Instead of cron: create a weekday 9:50 AM ET routine on a Grok Bot with the X co
 
 ## Paper only, by design
 
-There is no live-trading code path. `alpaca_client.py` contains only the Alpaca paper URL and raises on any other environment; `run_daily.py` aborts unless `state.json` says `paper`; there are no live key variables. `test_rules.py` pins this. Making it trade real money would mean deliberately writing that yourself and re-validating everything, which this project does not recommend.
+There is no live-trading code path. `alpaca_client.py` contains only the Alpaca paper URL, raises on any other environment, and refuses every request whose host is not the paper API or the market-data API (checked per request, so even a tampered base URL cannot send your keys elsewhere); `run_daily.py` aborts unless `state.json` says `paper`; there are no live key variables. `test_rules.py` pins this. Making it trade real money would mean deliberately writing that yourself and re-validating everything, which this project does not recommend.
 
 ## Tests
 
@@ -136,8 +136,9 @@ There is no live-trading code path. `alpaca_client.py` contains only the Alpaca 
 - Small account, small samples; the live catalyst sleeve will take many months to produce enough closed trades to judge (the playbook suggests judging after 20–30).
 - Backtests: free daily data, today's index members, simplified fills (stop assumed first on ambiguous days). The catalyst backtest has no news filter.
 - Alpaca's free IEX data feed is thin for volume; relative-volume is projected from a typical intraday volume curve.
+- The premarket study downloads SIP bars (`premarket_data.py`), which needs an Alpaca data plan that allows them; the live desk itself only uses the free IEX feed.
 - Linux only for the monitor. The Alpaca paper account may be reset at any time; the desk will see a position mismatch and stop buying until you reconcile `virtual_bankroll` in `state.json`.
-- `xai_catalyst_scan.py` can get expensive: one 3-turn live test cost about $1.05 after crossing the 200k long-context threshold. Cap `XAI_MAX_TURNS` / `XAI_MAX_TOOL_CALLS` and read the printed cost after each scan.
+- `xai_catalyst_scan.py` can get expensive: one 3-turn live test cost about $1.05 after crossing the 200k long-context threshold. The daily cost cap, `XAI_MAX_TURNS` and the printed cost are your guards; none is a hard limit set at xAI, so also set a spending limit in the xAI console.
 
 ## License
 

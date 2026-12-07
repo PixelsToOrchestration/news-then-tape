@@ -11,9 +11,11 @@ Pointing this code at a real-money account would require deliberately editing th
 from __future__ import annotations
 import os, time, math
 import requests
+from urllib.parse import urlparse
 
 BASES = {"paper": "https://paper-api.alpaca.markets"}   # intentionally no "live" entry
 DATA_BASE = "https://data.alpaca.markets"
+ALLOWED_HOSTS = {"paper-api.alpaca.markets", "data.alpaca.markets"}   # defense in depth: checked on EVERY request
 TERMINAL = {"filled", "canceled", "expired", "rejected", "done_for_day", "replaced"}
 
 
@@ -36,6 +38,10 @@ class AlpacaClient:
 
     # ---------------- low level ----------------
     def _req(self, method, url, retries=3, **kw):
+        host = urlparse(url).hostname
+        if not url.startswith("https://") or host not in ALLOWED_HOSTS:
+            # Credentials are only ever sent to the paper trading API and the market-data API.
+            raise AlpacaError(f"refusing request to {host!r}: this edition is PAPER TRADING ONLY")
         last = None
         for i in range(retries if method == "GET" else 1):  # never auto-retry writes
             try:

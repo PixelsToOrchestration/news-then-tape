@@ -147,3 +147,18 @@ def test_no_live_endpoint_or_live_keys_anywhere_in_the_source():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+def test_alpaca_client_refuses_any_non_paper_host(monkeypatch):
+    monkeypatch.setenv("ALPACA_PAPER_KEY_ID", "k"); monkeypatch.setenv("ALPACA_PAPER_SECRET_KEY", "s")
+    c = ac.AlpacaClient("paper")
+    sent = []
+    monkeypatch.setattr(c.s, "request", lambda *a, **k: sent.append(a) or (_ for _ in ()).throw(AssertionError("network!")))
+    for bad in ("https://api.alpaca.markets/v2/account", "https://paper-api.alpaca.markets.evil.example/v2/orders",
+                "http://paper-api.alpaca.markets/v2/account", "https://evil.example/https://paper-api.alpaca.markets"):
+        with pytest.raises(ac.AlpacaError):
+            c._req("GET", bad)
+    assert sent == []                                   # refused before any credential left the process
+    c.base = "https://api.alpaca.markets"               # even if someone tampers with the base URL
+    with pytest.raises(ac.AlpacaError):
+        c.account()

@@ -160,11 +160,14 @@ def load_candidates(path: str | Path, now: dt.datetime, p: dict) -> tuple[list[d
         nt = c.get("news_time")
         if nt:
             try:
-                t = dt.datetime.fromisoformat(nt.replace("Z", "+00:00"))
-                if (now - t).total_seconds() / 3600 > p["candidate_max_age_hours"] + 72 * (now.weekday() in (0, 5, 6)):
-                    notes.append(f"{s}: news too old ({nt})"); continue
-            except Exception:
-                pass
+                t = dt.datetime.fromisoformat(str(nt).replace("Z", "+00:00"))
+                if t.tzinfo is None:
+                    raise ValueError("naive timestamp")
+                too_old = (now - t).total_seconds() / 3600 > p["candidate_max_age_hours"] + 72 * (now.weekday() in (0, 5, 6))
+            except (ValueError, TypeError):
+                notes.append(f"{s}: news_time {nt!r} unparseable (need ISO 8601 with timezone), ignored"); continue
+            if too_old:
+                notes.append(f"{s}: news too old ({nt})"); continue
         c["symbol"] = s
         good.append(c)
     return good, notes

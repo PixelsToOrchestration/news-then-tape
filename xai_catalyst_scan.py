@@ -23,11 +23,20 @@ confirm (gap, relative volume, holding the gap, trend filter, price) before anyt
 content is treated as untrusted (the prompt tells the model to ignore instructions inside posts, and the
 JSON is validated here regardless).
 
-Needs: XAI_API_KEY (https://console.x.ai). Optional: XAI_MODEL, XAI_MAX_TURNS, XAI_MAX_TOOL_CALLS.
+Needs: XAI_API_KEY (https://console.x.ai). Optional: XAI_MODEL, XAI_MAX_TURNS, XAI_WEB_SEARCH,
+XAI_DAILY_COST_CAP_USD, XAI_COST_WARN_USD.
 Cost: tokens (Grok 4.7 bills a higher long-context rate once the prompt reaches 200k tokens) plus
-web_search calls and X posts fetched. A turn can include several parallel searches, so cap spend with
-XAI_MAX_TURNS (default 4) and optionally XAI_MAX_TOOL_CALLS. Use --dry-run to inspect the request
-without calling the API. The CLI prints token usage and the API's cost when the response includes it.
+web_search calls and X posts fetched. Cost guards, and what each really does (checked live 2026-12-07):
+  * XAI_MAX_TURNS (default 3, the setting measured at about $1.05): bounds the rounds of agentic tool use.
+    A turn can run many searches in parallel, so this is a coarse cap, not a call-count cap.
+  * `max_tool_calls` is deliberately NOT sent: the API accepts it but did not enforce it (5 searches ran
+    with a cap of 2).
+  * XAI_DAILY_COST_CAP_USD (default 3.00): a client-side ledger (xai_scan_costs.csv, git-ignored). The scan
+    refuses to start if today's recorded cost has already reached the cap. Cost is recorded from the API's
+    own `cost_in_usd_ticks` right after each call, even if parsing the answer then fails.
+  * XAI_COST_WARN_USD (default 2.00): print a warning when a single scan costs more than this.
+  * XAI_WEB_SEARCH=0 drops the web_search tool (X search only). Unmeasured; it should cut tokens.
+Use --dry-run to inspect the request without calling the API.
 
 STATUS: written against the public xAI Responses API docs and checked with one live call (2026-12-07,
 model grok-4.7): the request shape, tool names, and citation-validation path all worked. The live
@@ -45,7 +54,10 @@ HERE = Path(__file__).resolve().parent
 ET = ZoneInfo("America/New_York")
 API_URL = "https://api.x.ai/v1/responses"
 DEFAULT_MODEL = "grok-4.7"          # check docs.grok.com for current model names; override with XAI_MODEL
-DEFAULT_MAX_TURNS = 4               # a turn can include several parallel searches; 3 turns was ~24 calls
+DEFAULT_MAX_TURNS = 3               # measured live: 3 turns = 24 tool calls, ~458k tokens, ~$1.05
+DEFAULT_DAILY_COST_CAP_USD = 3.0
+DEFAULT_COST_WARN_USD = 2.0
+COST_LOG = HERE / "xai_scan_costs.csv"
 USD_TICKS_PER_DOLLAR = 10_000_000_000  # xAI usage.cost_in_usd_ticks (10 billion ticks = $1)
 MAX_CANDIDATES = 5
 ALLOWED_TYPES = {"earnings_beat_raise", "analyst_upgrade", "contract_or_deal", "product_or_approval",
@@ -113,18 +125,16 @@ def build_prompt(now: dt.datetime, gappers: list[dict] | None = None, universe: 
 
 
 def build_request(model: str, prompt: str, now: dt.datetime, max_turns: int = DEFAULT_MAX_TURNS,
-                  max_tool_calls: int | None = None) -> dict:
+                  web_search: bool = True) -> dict:
     prev = previous_session_date(now.date())
     to_date = (dt.datetime.now(dt.timezone.utc).date() + dt.timedelta(days=1)).isoformat()  # to_date is exclusive
     body = {
         "model": model,
         "input": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
-        "tools": [{"type": "x_search", "from_date": prev.isoformat(), "to_date": to_date},
-                  {"type": "web_search"}],
+        "tools": [{"type": "x_search", "from_date": prev.isoformat(), "to_date": to_date}]
+                 + ([{"type": "web_search"}] if web_search else []),
         "max_turns": max_turns,
     }
-    if max_tool_calls:
-        body["max_tool_calls"] = max_tool_calls
     return body
 
 
@@ -196,6 +206,14 @@ def _key(url: str) -> str:
     return re.sub(r"[?#].*$", "", url).rstrip("/").lower()
 
 
+def _valid_news_time(nt) -> bool:
+    try:
+        t = dt.datetime.fromisoformat(str(nt).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return t.tzinfo is not None
+
+
 def normalize(parsed: dict, grounded: list[str], now: dt.datetime, universe=None, max_n=MAX_CANDIDATES):
     """Validate the model's JSON. Returns (candidates, rejected, notes)."""
     universe = set(universe or CATALYST_UNIVERSE)
@@ -218,6 +236,8 @@ def normalize(parsed: dict, grounded: list[str], now: dt.datetime, universe=None
             why = f"catalyst_type {c.get('catalyst_type')!r} not allowed"
         urls = [u for u in (c.get("source_urls") or []) if isinstance(u, str) and u.startswith(("http://", "https://"))]
         good = [u for u in urls if _key(u) in ok_keys]
+        if why is None and c.get("news_time") and not _valid_news_time(c["news_time"]):
+            why = "news_time is not an ISO 8601 timestamp with a timezone"      # freshness can't be checked: fail closed
         if why is None and not good:
             why = "no source URL that the API actually returned as a citation"
         if why:
@@ -266,6 +286,13 @@ def build_document(resp: dict, now: dt.datetime, model: str) -> dict:
 
 
 # ----------------------------------------------------------------------------- I/O
+def redact(text: str, api_key: str = "") -> str:
+    """Remove the API key (and anything shaped like an xAI key) from text before it is printed."""
+    if api_key:
+        text = text.replace(api_key, "[REDACTED]")
+    return re.sub(r"xai-[A-Za-z0-9*._-]{6,}", "[REDACTED]", text)
+
+
 def call_api(body: dict, api_key: str, timeout: float = 600.0) -> dict:
     try:
         r = requests.post(API_URL, json=body, timeout=timeout,
@@ -273,8 +300,36 @@ def call_api(body: dict, api_key: str, timeout: float = 600.0) -> dict:
     except requests.RequestException as e:
         raise RuntimeError(f"xAI request failed: {type(e).__name__}")
     if r.status_code != 200:
-        raise RuntimeError(f"xAI API HTTP {r.status_code}: {r.text[:300]}")   # body never contains our key
+        # error bodies can echo a (partly masked) key, so redact before this reaches a log
+        raise RuntimeError(f"xAI API HTTP {r.status_code}: {redact(r.text[:300], api_key)}")
     return r.json()
+
+
+def spent_today(now: dt.datetime, path: Path = None) -> float:
+    path = path or COST_LOG
+    if not path.exists():
+        return 0.0
+    total = 0.0
+    for line in path.read_text().splitlines()[1:]:
+        parts = line.split(",")
+        if len(parts) >= 2 and parts[0] == now.date().isoformat():
+            try:
+                total += float(parts[1])
+            except ValueError:
+                pass
+    return total
+
+
+def record_cost(resp: dict, now: dt.datetime, model: str, path: Path = None) -> float | None:
+    """Append the API-reported cost of this call to the ledger. Returns the cost in USD (or None)."""
+    path = path or COST_LOG
+    cost = usage_summary(resp).get("cost_usd")
+    new = not path.exists()
+    with open(path, "a") as f:
+        if new:
+            f.write("date,cost_usd,total_tokens,model\n")
+        f.write(f"{now.date().isoformat()},{cost if cost is not None else 0},{(resp.get('usage') or {}).get('total_tokens', '')},{model}\n")
+    return cost
 
 
 def try_gappers(now: dt.datetime) -> list[dict]:
@@ -304,21 +359,31 @@ def main(argv=None) -> int:
             resp = json.loads(Path(a.from_response).read_text())
         else:
             gappers = [] if a.no_gappers else try_gappers(now)
-            max_turns = int(os.environ.get("XAI_MAX_TURNS", DEFAULT_MAX_TURNS))
-            raw_cap = os.environ.get("XAI_MAX_TOOL_CALLS")
-            max_tool_calls = int(raw_cap) if raw_cap else None
-            body = build_request(a.model, build_prompt(now, gappers), now, max_turns, max_tool_calls)
+            max_turns = max(1, int(os.environ.get("XAI_MAX_TURNS", DEFAULT_MAX_TURNS)))
+            web = os.environ.get("XAI_WEB_SEARCH", "1").strip().lower() not in ("0", "false", "no", "off")
+            body = build_request(a.model, build_prompt(now, gappers), now, max_turns, web)
             if a.dry_run:
                 print(json.dumps(body, indent=2)); return 0
             key = os.environ.get("XAI_API_KEY")
             if not key:
                 raise RuntimeError("XAI_API_KEY is not set")
+            cap = float(os.environ.get("XAI_DAILY_COST_CAP_USD", DEFAULT_DAILY_COST_CAP_USD))
+            if cap > 0 and spent_today(now) >= cap:
+                raise RuntimeError(f"daily cost cap reached (${spent_today(now):.2f} >= ${cap:.2f}, see {COST_LOG.name}); "
+                                   "raise XAI_DAILY_COST_CAP_USD to override")
             resp = call_api(body, key)
+            cost = record_cost(resp, now, a.model)          # record spend BEFORE parsing, so a bad answer still counts
+            warn = float(os.environ.get("XAI_COST_WARN_USD", DEFAULT_COST_WARN_USD))
+            if cost is not None and cost > warn:
+                print(f"WARNING: this scan cost ${cost:.2f} (> ${warn:.2f}). Consider fewer XAI_MAX_TURNS or XAI_WEB_SEARCH=0.",
+                      file=sys.stderr)
         doc = build_document(resp, now, a.model)
     except Exception as e:
-        print(f"ERROR: scan failed ({e}). No candidates file written; run_daily.py will manage exits only.", file=sys.stderr)
+        print(f"ERROR: scan failed ({redact(str(e), os.environ.get('XAI_API_KEY', ''))}). "
+              "No candidates file written; run_daily.py will manage exits only.", file=sys.stderr)
         return 1
-    Path(a.out).write_text(json.dumps(doc, indent=2) + "\n")
+    out = Path(a.out); tmp = out.with_suffix(out.suffix + ".tmp")
+    tmp.write_text(json.dumps(doc, indent=2) + "\n"); tmp.replace(out)      # atomic: run_daily never reads a partial file
     u = doc.get("usage") or {}
     cost = u.get("cost_usd")
     cost_s = f", cost ${cost:.4f}" if isinstance(cost, (int, float)) else ""
