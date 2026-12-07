@@ -42,7 +42,7 @@ _rth = {}
 def rth(sym):
     if sym not in _rth:
         p = D / f"rth_{sym.replace('.', '_')}.pkl"
-        df = pd.read_pickle(p) if p.exists() else pd.DataFrame()
+        df = pd.read_pickle(p) if p.exists() else pd.DataFrame()   # nosec B301: local cache written by premarket_data.py, never downloaded
         _rth[sym] = {d: g[["o", "h", "l", "c"]].to_numpy() for d, g in df.groupby(df.index.date)} if len(df) else {}
     return _rth[sym]
 
