@@ -1,0 +1,3 @@
+time_et,environment,event,sleeve,trade_id,symbol,side,qty,price,notional,stop,target,reason,catalyst_type,catalyst_summary,sources,entry_price,pnl_usd,pnl_pct,days_held
+2026-01-06T10:04-05:00,paper,ENTRY,catalyst,SYNTH-1,XYZ,buy,2.0,105.00,210.00,98.70,115.50,SYNTHETIC SAMPLE ROW: confirmed on tape,earnings_beat_raise,Fictional company beat and raised guidance (SYNTHETIC),https://x.com/i/status/0000000000000000000,,,,
+2026-01-09T10:03-05:00,paper,EXIT,catalyst,SYNTH-1,XYZ,sell,2.0,115.60,231.20,98.70,115.50,SYNTHETIC SAMPLE ROW: target hit,earnings_beat_raise,Fictional company beat and raised guidance (SYNTHETIC),https://x.com/i/status/0000000000000000000,105.00,21.20,10.10,3

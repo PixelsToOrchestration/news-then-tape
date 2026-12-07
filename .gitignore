@@ -1,0 +1,28 @@
+# secrets and local config
+.env
+.env.*
+!.env.example
+# runtime state of YOUR desk (created by you, never commit)
+state.json
+state.json.tmp
+journal.csv
+trades.csv
+alerts.jsonl
+alerts_cursor.txt
+catalyst_candidates.json
+param_changes.csv
+orders_today.json
+account_after.json
+monitor.log
+monitor.pid
+monitor_heartbeat.json
+desk.lock
+cron.log
+# research caches (downloaded by premarket_data.py, can be ~200 MB)
+research_data/
+# python
+venv/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/

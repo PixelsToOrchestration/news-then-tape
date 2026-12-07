@@ -1,0 +1,4 @@
+date,time_et,environment,mode,equity,cash,positions,orders_placed,orders_filled,reason,net_deposits,trading_pnl_usd,trading_costs_cum_usd,running_costs_cum_usd,net_after_costs_usd,high_water_mark,drawdown_pct
+2026-01-05,10:07,paper,NORMAL,1000.00,1000.00,,0,0,SYNTHETIC SAMPLE ROW | rebalance day: picks=none (all cash),1000.00,0.00,0.00,0.00,0.00,1000.00,0.00%
+2026-01-06,10:06,paper,NORMAL,1001.40,138.48,QQQ:431.46;SPY:431.46,2,2,SYNTHETIC SAMPLE ROW | rebalance day: picks=['SPY', 'QQQ']; floor risk budget: exposure scaled to 88% of plan,1000.00,1.40,0.25,0.00,1.40,1001.40,0.00%
+2026-01-07,10:08,paper,NORMAL,1003.10,138.48,QQQ:432.31;SPY:432.31,0,0,SYNTHETIC SAMPLE ROW | no changes,1000.00,3.10,0.25,0.00,3.10,1003.10,0.00%

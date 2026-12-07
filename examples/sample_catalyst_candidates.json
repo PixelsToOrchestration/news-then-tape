@@ -1,0 +1,18 @@
+{
+  "_comment": "SYNTHETIC sample of the file xai_catalyst_scan.py / a Grok Bot routine writes and run_daily.py --catalysts reads. Fictional content.",
+  "generated_at": "2026-01-06T09:58:00-05:00",
+  "source": "xai_api",
+  "model": "example-model",
+  "scan_calls": 6,
+  "market_context": "SYNTHETIC: quiet tape, one earnings beat",
+  "candidates": [
+    {"symbol": "NVDA", "direction": "long", "catalyst_type": "earnings_beat_raise",
+     "summary": "SYNTHETIC EXAMPLE: company beat estimates and raised guidance after the close.",
+     "source_urls": ["https://x.com/i/status/0000000000000000000"],
+     "news_time": "2026-01-05T21:30:00Z", "conviction": 3,
+     "negatives": "valuation; already extended premarket"}
+  ],
+  "rejected": [
+    {"symbol": "AAPL", "reason": "SYNTHETIC EXAMPLE: single small account, no second source", "source_urls": ["https://x.com/i/status/0000000000000000001"]}
+  ]
+}
