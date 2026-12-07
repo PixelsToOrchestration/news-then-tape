@@ -23,14 +23,16 @@ confirm (gap, relative volume, holding the gap, trend filter, price) before anyt
 content is treated as untrusted (the prompt tells the model to ignore instructions inside posts, and the
 JSON is validated here regardless).
 
-Needs: XAI_API_KEY (https://console.x.ai). Optional: XAI_MODEL, XAI_MAX_TURNS.
-Cost: X Search is billed per post fetched, plus tokens (see the xAI docs). Use --dry-run to look at the
-request without calling the API.
+Needs: XAI_API_KEY (https://console.x.ai). Optional: XAI_MODEL, XAI_MAX_TURNS, XAI_MAX_TOOL_CALLS.
+Cost: tokens (Grok 4.7 bills a higher long-context rate once the prompt reaches 200k tokens) plus
+web_search calls and X posts fetched. A turn can include several parallel searches, so cap spend with
+XAI_MAX_TURNS (default 4) and optionally XAI_MAX_TOOL_CALLS. Use --dry-run to inspect the request
+without calling the API. The CLI prints token usage and the API's cost when the response includes it.
 
-STATUS: written against the public xAI Responses API docs (docs.grok.com/developers/tools/x-search).
-The parsing/validation logic is unit-tested offline (test_xai_scan.py). It has NOT been run against the
-live API by the author of this edition, so run `--dry-run`, then one real scan, and read the output
-before you trust it.
+STATUS: written against the public xAI Responses API docs and checked with one live call (2026-12-07,
+model grok-4.7): the request shape, tool names, and citation-validation path all worked. The live
+payload had no top-level `citations`; URLs arrived as message annotations (`type: url_citation`) and
+on `web_search_call.action.sources`. Parsing of that shape is covered in test_xai_scan.py.
 """
 from __future__ import annotations
 import argparse, datetime as dt, json, os, re, sys
@@ -43,6 +45,8 @@ HERE = Path(__file__).resolve().parent
 ET = ZoneInfo("America/New_York")
 API_URL = "https://api.x.ai/v1/responses"
 DEFAULT_MODEL = "grok-4.7"          # check docs.grok.com for current model names; override with XAI_MODEL
+DEFAULT_MAX_TURNS = 4               # a turn can include several parallel searches; 3 turns was ~24 calls
+USD_TICKS_PER_DOLLAR = 10_000_000_000  # xAI usage.cost_in_usd_ticks (10 billion ticks = $1)
 MAX_CANDIDATES = 5
 ALLOWED_TYPES = {"earnings_beat_raise", "analyst_upgrade", "contract_or_deal", "product_or_approval",
                  "sector_move", "legal_or_regulatory_relief"}
@@ -108,16 +112,20 @@ def build_prompt(now: dt.datetime, gappers: list[dict] | None = None, universe: 
     return "\n".join(lines)
 
 
-def build_request(model: str, prompt: str, now: dt.datetime, max_turns: int = 8) -> dict:
+def build_request(model: str, prompt: str, now: dt.datetime, max_turns: int = DEFAULT_MAX_TURNS,
+                  max_tool_calls: int | None = None) -> dict:
     prev = previous_session_date(now.date())
     to_date = (dt.datetime.now(dt.timezone.utc).date() + dt.timedelta(days=1)).isoformat()  # to_date is exclusive
-    return {
+    body = {
         "model": model,
         "input": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
         "tools": [{"type": "x_search", "from_date": prev.isoformat(), "to_date": to_date},
                   {"type": "web_search"}],
         "max_turns": max_turns,
     }
+    if max_tool_calls:
+        body["max_tool_calls"] = max_tool_calls
+    return body
 
 
 # ----------------------------------------------------------------------------- response parsing
@@ -143,16 +151,40 @@ def extract_json(text: str) -> dict:
     return json.loads(t[i:j + 1])
 
 
+def _url_from(obj) -> str | None:
+    if isinstance(obj, str) and obj.startswith(("http://", "https://")):
+        return obj
+    if isinstance(obj, dict):
+        u = obj.get("url") or (obj.get("url_citation") or {}).get("url")
+        if isinstance(u, str) and u.startswith(("http://", "https://")):
+            return u
+    return None
+
+
 def grounded_urls(resp: dict) -> list[str]:
-    """Every URL the API says it actually saw: top-level `citations` plus output_text annotations."""
-    urls = [u for u in (resp.get("citations") or []) if isinstance(u, str)]
+    """URLs the API actually returned: top-level `citations`, message annotations, and tool sources.
+
+    A live 2026-12-07 Responses payload had no top-level `citations`. URLs arrived as
+    `output[].content[].annotations` with `type: url_citation` and as
+    `web_search_call.action.sources[].url`.
+    """
+    urls = []
+    for u in resp.get("citations") or []:
+        got = _url_from(u)
+        if got:
+            urls.append(got)
     for item in resp.get("output", []) or []:
         if item.get("type") == "message":
             for c in item.get("content", []) or []:
                 for a in c.get("annotations", []) or []:
-                    u = a.get("url") or (a.get("url_citation") or {}).get("url")
-                    if isinstance(u, str):
-                        urls.append(u)
+                    got = _url_from(a)
+                    if got:
+                        urls.append(got)
+        sources = (item.get("action") or {}).get("sources") or []
+        for s in sources:
+            got = _url_from(s)
+            if got:
+                urls.append(got)
     return urls
 
 
@@ -206,12 +238,29 @@ def normalize(parsed: dict, grounded: list[str], now: dt.datetime, universe=None
     return cands, rejected, notes
 
 
+def usage_summary(resp: dict) -> dict:
+    """Compact, non-secret usage/cost from a Responses API `usage` object."""
+    u = resp.get("usage") or {}
+    details = u.get("server_side_tool_usage_details") or {}
+    ticks = u.get("cost_in_usd_ticks")
+    cost = round(ticks / USD_TICKS_PER_DOLLAR, 6) if isinstance(ticks, (int, float)) else None
+    return {"input_tokens": u.get("input_tokens"), "output_tokens": u.get("output_tokens"),
+            "total_tokens": u.get("total_tokens"),
+            "cached_tokens": (u.get("input_tokens_details") or {}).get("cached_tokens"),
+            "x_search_calls": details.get("x_search_calls"),
+            "x_posts_fetched": details.get("x_posts_fetched"),
+            "x_users_fetched": details.get("x_users_fetched"),
+            "web_search_calls": details.get("web_search_calls"),
+            "cost_usd": cost}
+
+
 def build_document(resp: dict, now: dt.datetime, model: str) -> dict:
     parsed = extract_json(extract_text(resp))
     cands, rejected, notes = normalize(parsed, grounded_urls(resp), now)
-    usage = (resp.get("usage") or {}).get("server_side_tool_usage_details") or {}
+    usage = usage_summary(resp)
     return {"generated_at": now.isoformat(timespec="seconds"), "source": "xai_api", "model": model,
             "scan_calls": usage.get("x_search_calls"), "x_posts_fetched": usage.get("x_posts_fetched"),
+            "usage": usage,
             "market_context": str(parsed.get("market_context", ""))[:300], "validation_notes": notes,
             "candidates": cands, "rejected": rejected}
 
@@ -255,8 +304,10 @@ def main(argv=None) -> int:
             resp = json.loads(Path(a.from_response).read_text())
         else:
             gappers = [] if a.no_gappers else try_gappers(now)
-            body = build_request(a.model, build_prompt(now, gappers), now,
-                                 int(os.environ.get("XAI_MAX_TURNS", "8")))
+            max_turns = int(os.environ.get("XAI_MAX_TURNS", DEFAULT_MAX_TURNS))
+            raw_cap = os.environ.get("XAI_MAX_TOOL_CALLS")
+            max_tool_calls = int(raw_cap) if raw_cap else None
+            body = build_request(a.model, build_prompt(now, gappers), now, max_turns, max_tool_calls)
             if a.dry_run:
                 print(json.dumps(body, indent=2)); return 0
             key = os.environ.get("XAI_API_KEY")
@@ -268,8 +319,12 @@ def main(argv=None) -> int:
         print(f"ERROR: scan failed ({e}). No candidates file written; run_daily.py will manage exits only.", file=sys.stderr)
         return 1
     Path(a.out).write_text(json.dumps(doc, indent=2) + "\n")
+    u = doc.get("usage") or {}
+    cost = u.get("cost_usd")
+    cost_s = f", cost ${cost:.4f}" if isinstance(cost, (int, float)) else ""
     print(f"wrote {a.out}: {len(doc['candidates'])} candidate(s), {len(doc['rejected'])} rejected "
-          f"({doc['scan_calls']} x_search calls)")
+          f"({doc['scan_calls']} x_search calls, {u.get('web_search_calls')} web_search, "
+          f"{u.get('x_posts_fetched')} posts, {u.get('total_tokens')} tokens{cost_s})")
     for c in doc["candidates"]:
         print(f"  {c['symbol']:6} conv {c['conviction']}  {c['catalyst_type']}: {c['summary'][:90]}")
     return 0
