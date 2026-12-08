@@ -142,4 +142,4 @@ There is no live-trading code path. `alpaca_client.py` contains only the Alpaca 
 
 ## License
 
-MIT, see `LICENSE`. Copyright (c) 2026 Meenu.
+MIT, see `LICENSE`. Copyright (c) 2026 Madhvi.
