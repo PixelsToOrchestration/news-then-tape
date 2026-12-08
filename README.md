@@ -88,7 +88,7 @@ Files: `strategy.py` (rules, floor, sizing), `signals.py` (trend signals), `cata
 Requirements: **Linux** (the monitor uses `fcntl` and `/proc`; the rest is portable but untested elsewhere), Python 3.13 (developed and tested on 3.13; other versions are untested), an Alpaca **paper** account, optionally an xAI API key.
 
 ```bash
-git clone https://github.com/sharmmad/news-then-tape.git && cd news-then-tape
+git clone https://github.com/PixelsToOrchestration/news-then-tape.git && cd news-then-tape
 python3 -m venv venv && venv/bin/pip install -r requirements.txt pytest
 cp .env.example .env            # fill in your PAPER keys (and XAI_API_KEY for the scan). Never commit .env
 set -a; source .env; set +a
