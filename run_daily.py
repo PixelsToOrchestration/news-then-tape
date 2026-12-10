@@ -28,13 +28,17 @@ ET = ZoneInfo("America/New_York")
 EPS = 1e-7
 TERMINAL = {"filled", "canceled", "expired", "rejected", "done_for_day", "replaced"}
 
+
 class Abort(Exception):
     """Stop the run: no (further) buys. Message goes to the journal and stderr."""
 
+
 _NOW_OVERRIDE: dt.datetime | None = None   # set only by the offline tests (conftest.py); never set in production
+
 
 def save(state):
     sg.save_state(state)
+
 
 def ensure_state(state):
     state.setdefault("catalyst", {})
@@ -42,6 +46,7 @@ def ensure_state(state):
     c.setdefault("enabled", True); c.setdefault("params", {}); c.setdefault("positions", {})
     c.setdefault("recent_exits", {}); c.setdefault("closed_trades", 0); c.setdefault("realized_pnl_usd", 0.0)
     return state
+
 
 def sleeve_exclude(state):
     """Quantities that belong to non-trend sleeves (catalyst, plumbing, intraday), so the trend sleeve
@@ -54,6 +59,7 @@ def sleeve_exclude(state):
         ex[s] = ex.get(s, 0) + h["qty"]
     return ex
 
+
 def options_max_loss(state):
     """Open option spreads count at 100% of their maximum loss in every floor-budget check."""
     tot = 0.0
@@ -65,6 +71,7 @@ def options_max_loss(state):
         tot += worst
     return tot
 
+
 def options_mark(state, client):
     """Equity contribution of open option spreads (value to close, negative). Worst case if unpriceable."""
     pos = state.get("options", {}).get("positions", {})
@@ -75,11 +82,13 @@ def options_mark(state, client):
         return opx.mark_usd(client, state)
     return -sum(p["width"] * 100 * p["qty"] for p in pos.values())
 
+
 def intraday_worst(state, prices):
     """Worst case of open intraday positions (stop resting, flat by 15:55): intraday_gap (10%) of value."""
     i = state.get("intraday", {})
     g = float(i.get("params", {}).get("intraday_gap", 0.10))
     return sum(h["qty"] * (prices.get(s) or h["entry_price"]) * g for s, h in i.get("positions", {}).items())
+
 
 # ---------------------------------------------------------------- snapshot of the desk's own account
 def build_snapshot(state, client, exclude=None, sim_cash=None):
@@ -128,6 +137,7 @@ def build_snapshot(state, client, exclude=None, sim_cash=None):
             "positions": pos, "real_positions": rpos, "mismatch": mismatch, "prices": prices,
             "all_positions": [{"symbol": s, "qty": q, "market_value": q * prices[s]} for s, q in allp.items()]}
 
+
 # ---------------------------------------------------------------- virtual ledger
 def apply_fill(state, symbol, side, qty, price):
     vb = state["virtual_bankroll"]
@@ -144,6 +154,7 @@ def apply_fill(state, symbol, side, qty, price):
         else:
             vb["positions"][symbol] = left
     save(state)
+
 
 def close_catalyst(state, symbol, qty, px, reason, now):
     """Book a catalyst-sleeve sell fill: shrink/close the position, log the trade."""
@@ -166,6 +177,7 @@ def close_catalyst(state, symbol, qty, px, reason, now):
         c["closed_trades"] = c.get("closed_trades", 0) + 1
         c["recent_exits"][symbol] = now.date().isoformat()
     save(state)
+
 
 def reconcile_pending(state, client, log, now):
     """Apply fills from orders left unresolved by a crashed earlier run."""
@@ -201,6 +213,7 @@ def reconcile_pending(state, client, log, now):
                 intraday.close_position(state, p["symbol"], newq, px, "reconciled sell", now)
         vb["pending_orders"].remove(p); save(state)
 
+
 def check_broker_stops(state, client, log, now):
     """Resting protective stops may have filled since the last run: book them first."""
     for s, h in list(state["catalyst"]["positions"].items()):
@@ -219,6 +232,7 @@ def check_broker_stops(state, client, log, now):
         if s in state["catalyst"]["positions"]:
             state["catalyst"]["positions"][s]["stop_order_id"] = None if o["status"] in TERMINAL else oid
         save(state)
+
 
 # ---------------------------------------------------------------- order execution
 class Executor:
@@ -262,18 +276,22 @@ class Executor:
         self.lines.append(f"{desc} -> {o['status']}" + (f" {q:.6f} @ {px:.2f}" if q else ""))
         return o, q, px
 
+
 def safe_sell_qty(snapshot, symbol, want_qty):
     """Never sell more than the real account holds (prevents accidental shorting)."""
     rp = snapshot["real_positions"].get(symbol)
     return max(0.0, min(want_qty, rp["qty"] if rp else 0.0))
 
+
 def trend_qty(snapshot, symbol):
     return next((p["qty"] for p in snapshot["positions"] if p["symbol"] == symbol), 0.0)
+
 
 def log_trend_trade(state, now, symbol, side, q, px, reason):
     cat.log_trade({"time_et": now.isoformat(timespec="minutes"), "environment": state.get("environment"),
                    "event": "BUY" if side == "buy" else "SELL", "sleeve": "trend", "symbol": symbol, "side": side,
                    "qty": f"{q:.6f}", "price": f"{px:.2f}", "notional": f"{q * px:.2f}", "reason": reason})
+
 
 # ---------------------------------------------------------------- main run
 def run(args) -> int:
@@ -562,6 +580,7 @@ def run(args) -> int:
         return 2
     return 0
 
+
 def ensure_monitor():
     """Restart the monitor / intraday sleeve if a heartbeat is missing/stale or its process is gone."""
     stale = False
@@ -577,12 +596,14 @@ def ensure_monitor():
         msg = (r.stdout + r.stderr).strip().splitlines()[-1:] or ["?"]
         print(f"monitor check: heartbeat stale/missing -> {msg[0]}", file=sys.stderr)
 
+
 def last_known_equity(state):
     try:
         rows = list(csv.DictReader(open(HERE / "journal.csv")))
         return float(rows[-1]["equity"]) if rows else float(state["net_deposits"])
     except Exception:
         return float(state.get("net_deposits", 0))
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -618,6 +639,7 @@ def main():
         except Exception as e2:
             print(f"(could not write journal: {e2})", file=sys.stderr)
     return 2
+
 
 if __name__ == "__main__":
     sys.exit(main())
