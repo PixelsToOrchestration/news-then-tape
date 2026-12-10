@@ -162,3 +162,12 @@ def test_alpaca_client_refuses_any_non_paper_host(monkeypatch):
     c.base = "https://api.alpaca.markets"               # even if someone tampers with the base URL
     with pytest.raises(ac.AlpacaError):
         c.account()
+
+
+# ---------------------------------------------------------------- tests are independent of the wall clock
+def test_desk_clock_is_pinned_for_tests_and_unset_by_default(fixed_desk_clock):
+    assert fixed_desk_clock.hour == 11 and fixed_desk_clock.minute == 0
+    assert rd._NOW_OVERRIDE == fixed_desk_clock
+    # the production default: no override, so the real clock (and the 15-minute catalyst rule) is used
+    src = (Path(__file__).resolve().parent / "run_daily.py").read_text()
+    assert "_NOW_OVERRIDE: dt.datetime | None = None" in src
