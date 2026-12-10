@@ -2,14 +2,14 @@
 
 During regular hours on market-open days (Alpaca clock) it runs a cycle every POLL seconds:
   1. books protective stops that filled at Alpaca
-  2. FLOOR: desk equity <= $750 (or halted) -> cancel desk orders, sell everything, halted=true
+  2. FLOOR: desk equity <= $7,500 (or halted) -> cancel desk orders, sell everything, halted=true
   3. catalyst exits: stop, +10% target, max hold (near the close of the 5th session)
-  4. combined floor budget: if the book's worst-case gap would breach $720, sell catalyst first,
+  4. combined floor budget: if the book's worst-case gap would breach $7,200, sell catalyst first,
      then (after 15:45 ET) trim the trend sleeve
   5. intraday strategy hooks (none enabled unless a sleeve explicitly adds one)
 It never buys. It shares state.json/journal with run_daily.py under desk_lock (skips a cycle if busy),
 logs to monitor.log, writes monitor_heartbeat.json every loop, and writes alerts.jsonl for anything
-the owner should hear about (the daily job relays them; the monitor cannot message anyone).
+the owner should hear about (the daily routine relays them; the monitor cannot message anyone).
 
 Start/keep alive: ./start_monitor.sh (idempotent). Stop: kill $(cat monitor.pid).
 Test one cycle without trading: venv/bin/python monitor.py --once --dry-run [--force-open]
@@ -58,7 +58,7 @@ def err_alert(key, msg):
 def cancel_symbol_orders(client, symbol):
     n = 0
     for o in client.open_orders():
-        if o.get("symbol") == symbol and o.get("client_order_id", "").startswith("desk-"):
+        if o.get("symbol") == symbol and o.get("client_order_id", "").startswith(("desk-", "intra-")):
             client.cancel_order(o["id"]); n += 1
     if n:
         time.sleep(1.5)
@@ -78,10 +78,7 @@ def cycle(client, clock, dry=False, now=None):
         alert("catalyst_exit", n, "info")
     cpos = work["catalyst"]["positions"]
     pl = work["plumbing"]
-    exclude = {s: h["qty"] for s, h in cpos.items()}
-    if float(pl.get("qty") or 0) > EPS:
-        exclude["SPY"] = exclude.get("SPY", 0) + float(pl["qty"])
-    snap = rd.build_snapshot(work, client, exclude=exclude)
+    snap = rd.build_snapshot(work, client, exclude=rd.sleeve_exclude(work))
     equity = snap["equity"]
     mode = st.account_mode(equity, work.get("halted", False))
     ex = rd.Executor(work, client, dry, now.strftime("%Y%m%d-%H%M%S") + "m")
@@ -107,12 +104,16 @@ def cycle(client, clock, dry=False, now=None):
                         halted_at=now.isoformat(timespec="minutes"))
             if not dry:
                 rd.save(work)
+        ipos = work.get("intraday", {}).get("positions", {})
         for p in snap["all_positions"]:
             s = p["symbol"]
-            tag = "catalyst" if s in cpos else ("plumbing" if s == "SPY" and pl.get("qty") else "trend")
+            tag = "catalyst" if s in cpos else ("intraday" if s in ipos else ("plumbing" if s == "SPY" and pl.get("qty") else "trend"))
             fq, px = sell_all_of(s, p["qty"], tag, "HALT liquidation")
             if fq > 0 and s in cpos:
                 rd.close_catalyst(work, s, fq, px, "halt: liquidate", now)
+            if fq > 0 and s in ipos:
+                import intraday
+                intraday.close_position(work, s, ipos[s]["qty"], px, "halt: liquidate", now)
         if not dry and pl.get("qty"):
             pl["qty"] = 0.0; pl["stage"] = "done"
         alert("halt", f"HALT: desk equity ${equity:.2f} <= ${st.FLOOR['halt_level']:.0f}. Liquidated: "
@@ -134,8 +135,11 @@ def cycle(client, clock, dry=False, now=None):
         reserved = cat.worst_case(remaining, cprices)
         trend_worst = sum(p["market_value"] * st.gap_of(p["symbol"]) for p in snap["positions"])
         cushion = equity - st.FLOOR["sizing_floor"]
+        opt_worst = rd.options_max_loss(work)                       # open option spreads count at full max loss
+        day_cushion = cushion - opt_worst - rd.intraday_worst(work, snap["prices"])   # intraday only while it is open
+        cushion -= opt_worst
         for s in sorted(remaining, key=lambda x: -remaining[x]["qty"] * (cprices.get(x) or 0) * st.gap_of(x)):
-            if trend_worst + reserved <= cushion + 0.01:
+            if trend_worst + reserved <= day_cushion + 0.01:
                 break
             exits.append({"symbol": s, "reason": "combined floor budget exceeded: trimming catalyst first"})
             reserved -= remaining[s]["qty"] * (cprices.get(s) or 0) * st.gap_of(s)
@@ -147,7 +151,7 @@ def cycle(client, clock, dry=False, now=None):
                 alert("catalyst_exit", f"Monitor sold {s} {fq:g} @ ${px:.2f}: {e['reason']}", "info")
         over = trend_worst + max(0.0, reserved) - cushion
         if over > 0.01 and now.time() >= dt.time(15, 45) and snap["positions"]:
-            # trim trend proportionally so the overnight worst case fits the $720 floor
+            # trim trend proportionally so the overnight worst case fits the $7,200 floor
             frac = min(1.0, over / trend_worst) if trend_worst > 0 else 0
             for p in snap["positions"]:
                 s = p["symbol"]
@@ -208,10 +212,10 @@ def main():
                 if a.dry_run:
                     status = cycle(client, clock, dry=True)
                 else:
-                    with desk_lock(blocking=False):
+                    with desk_lock(blocking=True, timeout=90, holder="monitor"):
                         status = cycle(client, clock)
-            except LockBusy:
-                status = "skipped: run_daily holds the lock"
+            except LockBusy as e:
+                status = f"skipped: {e}"
             heartbeat("ok", last_status=status, market_open=clock["is_open"])
             if "no action" not in status or time.time() - last_idle_log > 1800:
                 log(status); last_idle_log = time.time()
@@ -227,7 +231,7 @@ def main():
                 err_alert("unexpected", f"Monitor unexpected error: {msg}")
         if a.once:
             print(status or "done"); return 0
-        _sleep(POLL)
+        _sleep(15 if status.startswith("skipped") else POLL)
     log("monitor stopped")
     return 0
 
@@ -235,7 +239,7 @@ def main():
 def _sleep(sec):
     end = time.time() + sec
     while _running and time.time() < end:
-        time.sleep(min(5, end - time.time()))
+        time.sleep(max(0.0, min(5, end - time.time())))
 
 
 if __name__ == "__main__":

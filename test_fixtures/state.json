@@ -1,0 +1,64 @@
+{
+  "environment": "paper",
+  "halted": false,
+  "halt_reason": null,
+  "halted_at": null,
+  "net_deposits": 10000.0,
+  "high_water_mark": 10000.0,
+  "last_rebalance": null,
+  "last_run": null,
+  "monthly_running_cost_usd": null,
+  "cumulative_trading_costs_usd": 0.0,
+  "cumulative_running_costs_usd": 0.0,
+  "params": {
+    "universe": [
+      "SPY",
+      "QQQ",
+      "IWM",
+      "EFA",
+      "TLT",
+      "IEF",
+      "GLD"
+    ],
+    "top_n": 2,
+    "sma_days": 200,
+    "mom_lookbacks": [
+      21,
+      63,
+      126,
+      252
+    ],
+    "rebalance": "weekly",
+    "max_invested_frac": 0.98,
+    "min_trade_usd": 10.0,
+    "drift_frac": 0.05
+  },
+  "last_param_change": null,
+  "floor_rules_note": "Floor rules live in strategy.py FLOOR and are immutable at runtime: hard floor $7,000, sizing floor $7,200, halt $7,500 (permanent), defensive $8,000 (virtual bankroll $10,000). This edition is paper trading only.",
+  "virtual_bankroll": {
+    "enabled": true,
+    "start_capital": 10000.0,
+    "cash": 10000.0,
+    "positions": {},
+    "pending_orders": []
+  },
+  "plumbing": {
+    "enabled": true,
+    "stage": "pending",
+    "paper_days": 0,
+    "last_counted_date": null,
+    "strategy_fills": 0,
+    "buy_notional": 5.0,
+    "qty": 0.0,
+    "bought_on": null,
+    "note": "paper only: buy $5 SPY on the 1st paper trading day unless a strategy order already filled; sell next trading day"
+  },
+  "catalyst": {
+    "enabled": true,
+    "params": {},
+    "positions": {},
+    "recent_exits": {},
+    "closed_trades": 0,
+    "realized_pnl_usd": 0.0
+  }
+}

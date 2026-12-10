@@ -45,6 +45,48 @@ def ensure_state(state):
     return state
 
 
+def sleeve_exclude(state):
+    """Quantities that belong to non-trend sleeves (catalyst, plumbing, intraday), so the trend sleeve
+    only sees its own holdings."""
+    ex = {s: h["qty"] for s, h in state.get("catalyst", {}).get("positions", {}).items()}
+    pq = float(state.get("plumbing", {}).get("qty") or 0)
+    if pq > EPS:
+        ex["SPY"] = ex.get("SPY", 0) + pq
+    for s, h in state.get("intraday", {}).get("positions", {}).items():
+        ex[s] = ex.get(s, 0) + h["qty"]
+    return ex
+
+
+def options_max_loss(state):
+    """Open option spreads count at 100% of their maximum loss in every floor-budget check."""
+    tot = 0.0
+    for p in state.get("options", {}).get("positions", {}).values():
+        worst = p.get("max_loss_usd", 0.0)
+        lv = p.get("last_value")          # a spread that is winning on paper can still lose its full width later
+        if lv is not None and p.get("width"):
+            worst = max(worst, (p["width"] - lv) * 100 * p.get("qty", 1))
+        tot += worst
+    return tot
+
+
+def options_mark(state, client):
+    """Equity contribution of open option spreads (value to close, negative). Worst case if unpriceable."""
+    pos = state.get("options", {}).get("positions", {})
+    if not pos:
+        return 0.0
+    if hasattr(client, "option_quotes"):
+        import options as opx
+        return opx.mark_usd(client, state)
+    return -sum(p["width"] * 100 * p["qty"] for p in pos.values())
+
+
+def intraday_worst(state, prices):
+    """Worst case of open intraday positions (stop resting, flat by 15:55): intraday_gap (10%) of value."""
+    i = state.get("intraday", {})
+    g = float(i.get("params", {}).get("intraday_gap", 0.10))
+    return sum(h["qty"] * (prices.get(s) or h["entry_price"]) * g for s, h in i.get("positions", {}).items())
+
+
 # ---------------------------------------------------------------- snapshot of the desk's own account
 def build_snapshot(state, client, exclude=None, sim_cash=None):
     """The account the DESK sees: a virtual sub-account carved out of the paper account.
@@ -77,7 +119,7 @@ def build_snapshot(state, client, exclude=None, sim_cash=None):
                 raise Abort(f"no price for held symbol {s}")
         mismatch = [f"{s}: desk thinks {q:.6f}, Alpaca account has {(rpos[s]['qty'] if s in rpos else 0):.6f}"
                     for s, q in allp.items() if (rpos[s]["qty"] if s in rpos else 0.0) + 1e-6 < q]
-        v_equity = vb["cash"] + sum(q * prices[s] for s, q in allp.items())
+        v_equity = vb["cash"] + sum(q * prices[s] for s, q in allp.items()) + options_mark(state, client)
         cash = vb["cash"]
         if sim_cash is not None:
             cash, v_equity, allp = sim_cash, sim_cash, {}
@@ -156,6 +198,16 @@ def reconcile_pending(state, client, log, now):
                 m = p["meta"]; m["qty"] = newq; m["entry_price"] = px
                 m["stop"] = round(px * (1 - m["stop_pct"]), 2); m["target"] = round(px * (1 + m["target_pct"]), 2)
                 state["catalyst"]["positions"][p["symbol"]] = m
+            if p.get("tag") == "intraday" and p["side"] == "buy":
+                # orphaned intraday buy (process died mid-order): hand it to the intraday sleeve, which flattens it
+                ip = state.setdefault("intraday", {}).setdefault("positions", {})
+                h = ip.setdefault(p["symbol"], {"qty": 0.0, "entry_price": px, "entry_time": now.isoformat(timespec="seconds"),
+                                                "stop": round(px * 0.99, 2), "target": None, "why": "reconciled",
+                                                "trade_id": f"I-reconciled-{p['symbol']}", "stop_order_id": None})
+                h["qty"] += newq
+            if p.get("tag") == "intraday" and p["side"] == "sell":
+                import intraday
+                intraday.close_position(state, p["symbol"], newq, px, "reconciled sell", now)
         vb["pending_orders"].remove(p); save(state)
 
 
@@ -295,10 +347,8 @@ def run(args) -> int:
         notes.append(f"cancelled {len(stale)} open desk order(s) (protective stops are re-placed at the end)")
 
     # ---- floor first: read the desk's account ----
-    exclude = {s: h["qty"] for s, h in cpos.items()}
+    exclude = sleeve_exclude(work)
     pl_qty = float(pl.get("qty") or 0)
-    if pl_qty > EPS:
-        exclude["SPY"] = exclude.get("SPY", 0) + pl_qty
     sim_cash = args.sim_cash if dry else None
     snap = build_snapshot(work, client, exclude=exclude, sim_cash=sim_cash)
     if sim_cash is not None:
@@ -331,7 +381,7 @@ def run(args) -> int:
         cat_exits.append({"symbol": s, "reason": "combined floor budget exceeded: trimming catalyst first"})
         reserved -= remaining[s]["qty"] * cprices.get(s, remaining[s]["entry_price"]) * st.gap_of(s)
         exiting.add(s)
-    reserved = max(0.0, reserved)
+    reserved = max(0.0, reserved) + intraday_worst(work, snap["prices"]) + options_max_loss(work)   # intraday + option spreads
 
     # ---- trend sleeve signals ----
     try:
@@ -413,7 +463,10 @@ def run(args) -> int:
             cat_summary.append(f"catalyst entries skipped (mode {mode}{', no-buys' if no_buys else ''})")
         elif cands:
             confirmed = cat.confirm(client, cands, clock, now, cp)
+            ipos = work.get("intraday", {}).get("positions", {})
             for c in confirmed:
+                if c["symbol"] in ipos and c["confirmed"]:
+                    c["confirmed"] = False; c["fail_reasons"] = ["held by the intraday sleeve right now"]
                 cat_summary.append(f"{c['symbol']}: " + ("CONFIRMED" if c["confirmed"] else "rejected: " + "; ".join(c["fail_reasons"])))
             snap3 = build_snapshot(work, client, exclude=exclude) if not dry else snap
             cash_avail = max(0.0, snap3["buying_power"] - 0.50) if not dry else max(0.0, snap["buying_power"] - 0.50 - sum(
@@ -423,7 +476,8 @@ def run(args) -> int:
             if dry:
                 trend_worst_after = max(trend_worst_after, trend_worst_now + trend_bought_worst)
             held_now = {s: h for s, h in work["catalyst"]["positions"].items()}
-            cushion_left = snap3["equity"] - st.FLOOR["sizing_floor"] - trend_worst_after - cat.worst_case(held_now, snap3["prices"])
+            cushion_left = snap3["equity"] - st.FLOOR["sizing_floor"] - trend_worst_after - cat.worst_case(held_now, snap3["prices"]) \
+                - intraday_worst(work, snap3["prices"]) - options_max_loss(work)
             orders, snotes = cat.size_entries(confirmed, snap3["equity"], cash_avail, cushion_left, held_now, cp, work, today)
             cat_summary += snotes
             for co in orders:
@@ -523,16 +577,15 @@ def run(args) -> int:
 
 
 def ensure_monitor():
-    """Restart the intraday monitor if its heartbeat is missing/stale or its process is gone."""
-    hb = HERE / "monitor_heartbeat.json"
-    stale = True
-    try:
-        d = json.loads(hb.read_text())
-        age = (dt.datetime.now(ET) - dt.datetime.fromisoformat(d["ts"])).total_seconds()
-        alive = Path(f"/proc/{d['pid']}").exists()
-        stale = age > 900 or not alive
-    except Exception:
-        pass
+    """Restart the monitor / intraday sleeve if a heartbeat is missing/stale or its process is gone."""
+    stale = False
+    for name in ("monitor_heartbeat.json", "intraday_heartbeat.json", "options_heartbeat.json"):
+        try:
+            d = json.loads((HERE / name).read_text())
+            age = (dt.datetime.now(ET) - dt.datetime.fromisoformat(d["ts"])).total_seconds()
+            stale |= age > 900 or not Path(f"/proc/{d['pid']}").exists()
+        except Exception:
+            stale = True
     if stale:
         r = subprocess.run([str(HERE / "start_monitor.sh")], capture_output=True, text=True, timeout=120)
         msg = (r.stdout + r.stderr).strip().splitlines()[-1:] or ["?"]
@@ -565,7 +618,7 @@ def main():
     try:
         if args.dry_run:
             return run(args)
-        with desk_lock(blocking=True, timeout=600):
+        with desk_lock(blocking=True, timeout=600, holder="run_daily"):
             return run(args)
     except (Abort, AlpacaError, sg.DataError, KeyError, ValueError, OSError, LockBusy) as e:
         msg = f"{type(e).__name__}: {e}"

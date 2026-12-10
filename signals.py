@@ -3,7 +3,7 @@
 Library use (run_daily.py):  compute(state, acct, no_buys=False) -> dict   (pure: no file writes)
 CLI use (manual / testing):
   venv/bin/python signals.py --account account.json      # snapshot json (see examples/)
-  venv/bin/python signals.py --demo [--equity 79]         # $1,000 all-cash test account
+  venv/bin/python signals.py --demo [--equity 79]         # $10,000 all-cash test account
   venv/bin/python signals.py --account account.json --no-buys
 The account snapshot: {"equity","cash","buying_power","positions":[{"symbol","market_value"}],"open_orders":[]}
 """
@@ -73,7 +73,7 @@ def is_rebalance_due(state, today: dt.date, mode: str) -> bool:
 def compute(state: dict, acct: dict, no_buys: bool = False, today: dt.date | None = None,
             reserved: float = 0.0) -> dict:
     """reserved: worst-case gap loss already committed by the catalyst sleeve (keeps the combined
-    book within the $720 sizing floor)."""
+    book within the $7,200 sizing floor)."""
     """Decide today's orders. Pure function of (state, account snapshot, market data)."""
     params = {**st.DEFAULT_PARAMS, **state.get("params", {})}
     equity = float(acct["equity"])
@@ -157,7 +157,7 @@ def main():
     a = ap.parse_args()
     state = load_state()
     if a.demo:
-        eq = a.equity if a.equity is not None else 1000.0
+        eq = a.equity if a.equity is not None else 10000.0
         acct, a.no_write = {"equity": eq, "cash": eq, "buying_power": eq, "positions": []}, True
     elif a.account:
         acct = json.loads(Path(a.account).read_text())

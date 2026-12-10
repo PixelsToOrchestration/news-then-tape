@@ -64,48 +64,48 @@ def _conf(sym):
 
 def test_sizing_caps_per_position_risk_and_slots():
     state = {"catalyst": {"recent_exits": {}}}
-    orders, _ = cat.size_entries([_conf("NVDA"), _conf("AMD"), _conf("MSFT")], 1000.0, 1000.0, 280.0, {}, P, state,
+    orders, _ = cat.size_entries([_conf("NVDA"), _conf("AMD"), _conf("MSFT")], 10000.0, 10000.0, 2800.0, {}, P, state,
                                  dt.date(2026, 1, 5))
     assert len(orders) <= P["max_positions"] == 2
     for o in orders:
-        assert o["notional"] <= 250.0 + 1e-9                       # $15 risk / 6% stop; also 25% of equity
+        assert o["notional"] <= 2500.0 + 1e-9                      # $150 risk / 6% stop; also 25% of equity
         assert o["notional"] * P["stop_pct"] <= P["risk_per_trade_usd"] + 1e-9
 
 
 def test_sizing_never_spends_the_floor_cushion():
     state = {"catalyst": {"recent_exits": {}}}
-    cushion = 60.0                                                  # little room above the $720 sizing floor
-    orders, _ = cat.size_entries([_conf("NVDA")], 1000.0, 1000.0, cushion, {}, P, state, dt.date(2026, 1, 5))
+    cushion = 600.0                                                 # little room above the $7,200 sizing floor
+    orders, _ = cat.size_entries([_conf("NVDA")], 10000.0, 10000.0, cushion, {}, P, state, dt.date(2026, 1, 5))
     for o in orders:
         assert o["notional"] * st.gap_of(o["symbol"]) <= cushion + 1e-9   # worst-case gap stays inside the cushion
-    orders, notes = cat.size_entries([_conf("NVDA")], 1000.0, 1000.0, 5.0, {}, P, state, dt.date(2026, 1, 5))
+    orders, notes = cat.size_entries([_conf("NVDA")], 10000.0, 10000.0, 50.0, {}, P, state, dt.date(2026, 1, 5))
     assert orders == [] and "no room" in notes[0]
 
 
 def test_cooldown_blocks_reentry():
     state = {"catalyst": {"recent_exits": {"NVDA": "2026-01-02"}}}
-    orders, notes = cat.size_entries([_conf("NVDA")], 1000.0, 1000.0, 280.0, {}, P, state, dt.date(2026, 1, 5))
+    orders, notes = cat.size_entries([_conf("NVDA")], 10000.0, 10000.0, 2800.0, {}, P, state, dt.date(2026, 1, 5))
     assert orders == [] and "cooldown" in notes[0]
-    orders, _ = cat.size_entries([_conf("NVDA")], 1000.0, 1000.0, 280.0, {}, P, state, dt.date(2026, 1, 8))
+    orders, _ = cat.size_entries([_conf("NVDA")], 10000.0, 10000.0, 2800.0, {}, P, state, dt.date(2026, 1, 8))
     assert len(orders) == 1                                         # 6 days later
 
 
 # ---------------------------------------------------------------- floor rules are pinned
 def test_floor_constants_are_pinned():
-    assert st.FLOOR == {"hard_floor": 700.0, "sizing_floor": 720.0, "halt_level": 750.0, "defensive_level": 800.0}
+    assert st.FLOOR == {"hard_floor": 7000.0, "sizing_floor": 7200.0, "halt_level": 7500.0, "defensive_level": 8000.0}
 
 
 def test_floor_modes_at_the_boundaries():
-    assert st.account_mode(800.0, False) == "NORMAL"
-    assert st.account_mode(799.99, False) == "DEFENSIVE"
-    assert st.account_mode(750.01, False) == "DEFENSIVE"
-    assert st.account_mode(750.0, False) == "HALT"
-    assert st.account_mode(10_000.0, True) == "HALT"               # sticky
+    assert st.account_mode(8000.0, False) == "NORMAL"
+    assert st.account_mode(7999.99, False) == "DEFENSIVE"
+    assert st.account_mode(7500.01, False) == "DEFENSIVE"
+    assert st.account_mode(7500.0, False) == "HALT"
+    assert st.account_mode(100_000.0, True) == "HALT"               # sticky
 
 
 def test_risk_budget_never_breaches_with_a_stock_position_on_top():
-    # trend book at its plan, then a catalyst stock sized by the cushion left over: worst case still >= $720
-    eq = 1000.0
+    # trend book at its plan, then a catalyst stock sized by the cushion left over: worst case still >= $7,200
+    eq = 10000.0
     w = {"SPY": 0.49, "QQQ": 0.49}
     k = st.risk_budget_scale(w, eq)
     trend_worst = sum(v * k * eq * st.gap_of(s) for s, v in w.items())

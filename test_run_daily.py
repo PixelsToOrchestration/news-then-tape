@@ -82,8 +82,8 @@ def closes(up):
 
 def setup(up, prices, **fk):
     tmp = Path(tempfile.mkdtemp())
-    shutil.copy(SRC / "state.example.json", tmp / "state.json")        # clean template, never real state
-    shutil.copy(SRC / "examples" / "journal.header.csv", tmp / "journal.csv")
+    for f in ["state.json", "journal.csv"]:        # clean fixtures, not the live desk files
+        shutil.copy(SRC / "test_fixtures" / f, tmp / f)
     for m in (sg, rec, rd):
         m.HERE = tmp
     sg.completed_closes = lambda *a, **k: closes(up)
@@ -114,12 +114,12 @@ def test_catalyst_entry_stop_and_log():
     s = st_(tmp); cp = s["catalyst"]["positions"]
     assert list(cp) == ["NVDA"], cp                                  # KO fails gap, DOGE not in universe
     h = cp["NVDA"]; val = h["qty"] * h["entry_price"]
-    assert val <= 250.0 + 0.01 and val * 0.06 <= 15 + 0.01, val       # size cap and $15 risk cap
-    assert h["qty"] == 2.0, h                                          # whole shares when they fit ($210 of $250)
+    assert val <= 2500.0 + 0.01 and val * 0.06 <= 150 + 0.01, val     # size cap and $150 risk cap
+    assert h["qty"] == 23.0, h                                         # whole shares when they fit ($2,415 of $2,500)
     assert abs(h["stop"] - 105 * 0.94) < 0.02 and h["stop_order_id"]  # resting protective stop placed
     assert s["plumbing"]["stage"] == "done"                           # real order proved fills -> no plumbing
     eq = s["virtual_bankroll"]["cash"] + sum(q * fk.prices[x] for x, q in s["virtual_bankroll"]["positions"].items())
-    assert eq - val * st.gap_of("NVDA") >= 720
+    assert eq - val * st.gap_of("NVDA") >= 7200
     # broker stop fills overnight -> next run books it, logs EXIT, sets cooldown
     fk.prices["NVDA"] = 98.0; fk.trigger_stop("NVDA", 98.7)
     assert rd.run(Args(catalysts=cands(tmp, ["NVDA"]))) == 0
@@ -157,7 +157,7 @@ def test_combined_floor_budget_with_both_sleeves():
     s = st_(tmp); vb = s["virtual_bankroll"]
     eq = vb["cash"] + sum(q * fk.prices[x] for x, q in vb["positions"].items())
     worst = sum(q * fk.prices[x] * st.gap_of(x) for x, q in vb["positions"].items())
-    assert eq - worst >= 720 - 0.05, (eq, worst, vb)
+    assert eq - worst >= 7200 - 0.05, (eq, worst, vb)
     assert vb["cash"] >= -1e-9
 
 
@@ -178,20 +178,20 @@ def test_buys_and_ledger():
     assert rd.run(Args()) == 0
     s = st_(tmp); vb = s["virtual_bankroll"]
     assert set(vb["positions"]) == {"SPY", "QQQ"}, vb
-    assert vb["cash"] >= 0 and vb["cash"] < 1000
+    assert vb["cash"] >= 0 and vb["cash"] < 10000
     eq = vb["cash"] + sum(q * 100 for q in vb["positions"].values())
-    assert abs(eq - 1000) < 0.05, eq
+    assert abs(eq - 10000) < 0.05, eq
     worst = sum(q * 100 * st.gap_of(x) for x, q in vb["positions"].items())
-    assert eq - worst >= 720 - 0.05, (eq, worst)           # floor budget honoured
+    assert eq - worst >= 7200 - 0.05, (eq, worst)           # floor budget honoured
     assert s["last_rebalance"] and s["last_run"] and not vb["pending_orders"]
     assert len(jr(tmp)) == 1 and jr(tmp)[-1]["orders_filled"] == "2"
-    assert fk.cash > 99000 - 0, "real $100k account barely touched"
+    assert fk.cash > 89000, "real $100k paper account: only the $10k virtual bankroll is touched"
 
 
 def test_halt_liquidates_and_never_buys():
     tmp, fk = setup({"SPY", "QQQ"}, PR)
     rd.run(Args())
-    for k in fk.prices: fk.prices[k] = 40.0               # crash: equity far below $750
+    for k in fk.prices: fk.prices[k] = 40.0               # crash: equity far below $7,500
     assert rd.run(Args()) == 0
     s = st_(tmp)
     assert s["halted"] and not s["virtual_bankroll"]["positions"], s["virtual_bankroll"]
@@ -220,12 +220,12 @@ def test_error_path_no_orders():
 def test_plumbing_cycle():
     tmp, fk = setup(set(), PR)                              # nothing trending -> all cash; day 1 buys
     assert rd.run(Args()) == 0
-    s = st_(tmp); assert s["plumbing"]["stage"] == "holding" and abs(s["virtual_bankroll"]["cash"] - 995) < 0.01, s["plumbing"]
+    s = st_(tmp); assert s["plumbing"]["stage"] == "holding" and abs(s["virtual_bankroll"]["cash"] - 9995) < 0.01, s["plumbing"]
     assert rd.run(Args()) == 0 and st_(tmp)["plumbing"]["stage"] == "holding", "must not sell same day"
     s = st_(tmp); s["plumbing"]["bought_on"] = "2000-01-01"; (tmp / "state.json").write_text(json.dumps(s))
     assert rd.run(Args()) == 0
     s = st_(tmp); assert s["plumbing"]["stage"] == "done" and not s["virtual_bankroll"]["positions"]
-    assert abs(s["virtual_bankroll"]["cash"] - 1000) < 0.01
+    assert abs(s["virtual_bankroll"]["cash"] - 10000) < 0.01
 
 
 def test_dry_run_changes_nothing():
@@ -237,7 +237,7 @@ def test_dry_run_changes_nothing():
 
 def test_mismatch_blocks_buys_and_never_oversells():
     tmp, fk = setup({"SPY", "QQQ"}, PR)
-    s = st_(tmp); s["virtual_bankroll"]["positions"] = {"GLD": 5.0}; s["virtual_bankroll"]["cash"] = 500
+    s = st_(tmp); s["virtual_bankroll"]["positions"] = {"GLD": 5.0}; s["virtual_bankroll"]["cash"] = 5000
     (tmp / "state.json").write_text(json.dumps(s))          # desk thinks it owns GLD; Alpaca doesn't
     assert rd.run(Args()) == 0
     assert fk.n == 0, "no orders may be placed on a mismatch (GLD sell is capped at 0, buys disabled)"

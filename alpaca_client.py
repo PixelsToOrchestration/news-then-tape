@@ -134,6 +134,70 @@ class AlpacaClient:
                 params["page_token"] = tok
         return out
 
+    def intraday_bars(self, symbols: list[str], start_iso: str, timeframe: str = "5Min") -> dict[str, list[dict]]:
+        """Today's intraday bars (IEX feed, real-time on the free plan) since start_iso (RFC3339)."""
+        out: dict[str, list] = {}
+        params = {"symbols": ",".join(symbols), "timeframe": timeframe, "start": start_iso,
+                  "feed": "iex", "limit": 10000, "adjustment": "raw"}
+        while True:
+            d = self._req("GET", f"{DATA_BASE}/v2/stocks/bars", params=params)
+            for k, v in (d.get("bars") or {}).items():
+                out.setdefault(k, []).extend(v)
+            tok = d.get("next_page_token")
+            if not tok:
+                break
+            params["page_token"] = tok
+        return out
+
+    # ---------------- options (paper sleeve) ----------------
+    def option_contracts(self, underlying: str, exp_gte: str, exp_lte: str, kind: str | None = None) -> list[dict]:
+        params = {"underlying_symbols": underlying, "expiration_date_gte": exp_gte, "expiration_date_lte": exp_lte,
+                  "status": "active", "limit": 10000}
+        if kind:
+            params["type"] = kind
+        out = []
+        while True:
+            d = self._t("/v2/options/contracts", params=params)
+            out += d.get("option_contracts", [])
+            if not d.get("next_page_token"):
+                return out
+            params["page_token"] = d["next_page_token"]
+
+    def option_chain(self, underlying: str, expiration: str, strike_lo: float, strike_hi: float) -> dict:
+        """Snapshots (quote, greeks, IV) for one expiry and strike band. Free 'indicative' feed."""
+        out, params = {}, {"feed": "indicative", "expiration_date": expiration, "strike_price_gte": f"{strike_lo:.2f}",
+                           "strike_price_lte": f"{strike_hi:.2f}", "limit": 1000}
+        while True:
+            d = self._req("GET", f"{DATA_BASE}/v1beta1/options/snapshots/{underlying}", params=params)
+            out.update(d.get("snapshots") or {})
+            if not d.get("next_page_token"):
+                return out
+            params["page_token"] = d["next_page_token"]
+
+    def option_quotes(self, symbols: list[str]) -> dict:
+        """Snapshots for specific contracts (indicative feed)."""
+        if not symbols:
+            return {}
+        d = self._req("GET", f"{DATA_BASE}/v1beta1/options/snapshots",
+                      params={"symbols": ",".join(symbols), "feed": "indicative"})
+        return d.get("snapshots") or {}
+
+    def place_mleg_order(self, legs: list[dict], qty: int, limit_price: float, client_order_id: str) -> dict:
+        """Multi-leg LIMIT DAY order. limit_price > 0 = net DEBIT, < 0 = net CREDIT (Alpaca convention;
+        checked on paper Dec 8, 2026). legs: [{symbol, side, position_intent, ratio_qty}]."""
+        body = {"order_class": "mleg", "qty": str(int(qty)), "type": "limit", "time_in_force": "day",
+                "limit_price": f"{limit_price:.2f}", "client_order_id": client_order_id,
+                "legs": [{"symbol": l["symbol"], "ratio_qty": str(l.get("ratio_qty", 1)), "side": l["side"],
+                          "position_intent": l["position_intent"]} for l in legs]}
+        try:
+            return self._t("/v2/orders", method="POST", json=body)
+        except AlpacaError as e:
+            if "network error" in str(e) or "failed (" in str(e):
+                o = self.get_order_by_client_id(client_order_id)
+                if o:
+                    return o
+            raise
+
     def asset(self, symbol: str) -> dict:
         return self._t(f"/v2/assets/{symbol}")
 

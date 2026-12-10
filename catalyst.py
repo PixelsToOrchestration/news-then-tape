@@ -22,8 +22,8 @@ ET = ZoneInfo("America/New_York")
 DEFAULT_CPARAMS = {
     "max_positions": 2,
     "max_position_frac": 0.25,      # of desk equity
-    "risk_per_trade_usd": 15.0,     # stop-out loss per trade (2 trades -> <= $30)
-    "max_total_risk_usd": 30.0,
+    "risk_per_trade_usd": 150.0,    # stop-out loss per trade (2 trades -> <= $300)
+    "max_total_risk_usd": 300.0,
     "stop_pct": 0.06,
     "target_pct": 0.10,
     "max_hold_days": 5,             # trading sessions after the entry day
@@ -36,7 +36,7 @@ DEFAULT_CPARAMS = {
     "min_elapsed_min": 15,          # don't judge volume in the first 15 minutes
     "cooldown_days": 5,             # no re-entry in a symbol for N calendar days after exit
     "candidate_max_age_hours": 30,
-    "min_position_usd": 20.0,
+    "min_position_usd": 200.0,
     "whole_share_min_fill": 0.70,   # use whole shares if floor(size/price)*price >= 70% of size
 }
 

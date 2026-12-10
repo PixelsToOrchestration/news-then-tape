@@ -81,10 +81,10 @@ Candidates are ranked by conviction, then relative volume.
 
 **Sizing:**
 - Max 2 catalyst positions.
-- Each position is the smallest of: 25% of desk equity; $250 (so a 6% stop costs at most $15); the remaining total catalyst stop-risk ($30 cap); the floor cushion left after the trend sleeve; and available cash.
-- The floor cushion is (equity − $720 − worst-case gap of everything held), using a 50% assumed overnight gap for single stocks and 30 to 35% for sector ETFs.
+- Each position is the smallest of: 25% of desk equity; $2,500 (so a 6% stop costs at most $150); the remaining total catalyst stop-risk ($300 cap); the floor cushion left after the trend sleeve; and available cash.
+- The floor cushion is (equity − $7,200 − worst-case gap of everything held), using a 50% assumed overnight gap for single stocks and 30 to 35% for sector ETFs.
 - Whole shares when they fit (at least 70% of the intended size; the stop then rests GTC), otherwise fractional dollars (DAY stop).
-- No entry below a $20 position, in DEFENSIVE or HALT mode, on a `--no-buys` run, or within 5 days after exiting the same symbol.
+- No entry below a $200 position, in DEFENSIVE or HALT mode, on a `--no-buys` run, or within 5 days after exiting the same symbol.
 
 **Exits:**
 - stop −6% from entry, resting at Alpaca as a DAY stop order that's re-placed every run, and also checked each run;
