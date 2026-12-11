@@ -3,8 +3,8 @@
   "halted": false,
   "halt_reason": null,
   "halted_at": null,
-  "net_deposits": 1000.0,
-  "high_water_mark": 1000.0,
+  "net_deposits": 10000.0,
+  "high_water_mark": 10000.0,
   "last_rebalance": null,
   "last_run": null,
   "monthly_running_cost_usd": null,
@@ -30,15 +30,15 @@
     ],
     "rebalance": "weekly",
     "max_invested_frac": 0.98,
-    "min_trade_usd": 3.0,
+    "min_trade_usd": 100.0,
     "drift_frac": 0.05
   },
   "last_param_change": null,
-  "floor_rules_note": "Floor rules live in strategy.py FLOOR and are immutable at runtime: hard floor $700, sizing floor $720, halt $750 (permanent), defensive $800 (virtual bankroll $1,000). Change them only by editing strategy.py and re-running the tests. This edition is paper trading only.",
+  "floor_rules_note": "Floor rules live in strategy.py FLOOR and are immutable at runtime: hard floor $7,000, sizing floor $7,200, halt $7,500 (permanent), defensive $8,000 (virtual bankroll $10,000). Change them only by editing strategy.py and re-running the tests. This edition is paper trading only.",
   "virtual_bankroll": {
     "enabled": true,
-    "start_capital": 1000.0,
-    "cash": 1000.0,
+    "start_capital": 10000.0,
+    "cash": 10000.0,
     "positions": {},
     "pending_orders": []
   },
@@ -60,5 +60,34 @@
     "recent_exits": {},
     "closed_trades": 0,
     "realized_pnl_usd": 0.0
+  },
+  "intraday": {
+    "enabled": true,
+    "experimental": true,
+    "params": {},
+    "positions": {},
+    "killed": false,
+    "kill_reason": null,
+    "stats": {
+      "trades": 0,
+      "wins": 0,
+      "net_usd": 0.0
+    },
+    "note": "EXPERIMENTAL, PAPER ONLY. Strategy first_bar_momentum (see RULEBOOK section 4c). No tested intraday strategy was positive out-of-sample after costs; this is a forward test. The kill switch disables it; only the operator re-enables it (set enabled=true, killed=false)."
+  },
+  "options": {
+    "enabled": true,
+    "experimental": true,
+    "params": {},
+    "positions": {},
+    "killed": false,
+    "kill_reason": null,
+    "stats": {
+      "trades": 0,
+      "wins": 0,
+      "net_usd": 0.0
+    },
+    "last_entry_week": null,
+    "entry_attempts": {}
   }
 }

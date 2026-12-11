@@ -94,7 +94,8 @@ def test_http_error_never_leaks_the_key(monkeypatch):
 
 
 def test_output_file_is_accepted_by_the_desk_loader(tmp_path):
-    resp = tmp_path / "r.json"; resp.write_text(json.dumps(fake_response([cand(), cand("DOGE")])))
+    resp = tmp_path / "r.json"; fresh = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")   # must be inside the 30 h age limit
+    resp.write_text(json.dumps(fake_response([cand(news_time=fresh), cand("DOGE", news_time=fresh)])))
     out = tmp_path / "catalyst_candidates.json"
     assert x.main(["--from-response", str(resp), "--out", str(out)]) == 0
     now = dt.datetime.now(ET)

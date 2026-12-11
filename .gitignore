@@ -16,14 +16,25 @@ account_after.json
 monitor.log
 monitor.pid
 monitor_heartbeat.json
+intraday.log
+intraday.pid
+intraday_heartbeat.json
+options.log
+options.pid
+options_heartbeat.json
 desk.lock
+desk.holder
 cron.log
 xai_scan_costs.csv
-# research caches (downloaded by premarket_data.py, can be ~200 MB)
-research_data/
+# research caches and raw data (downloaded by the research scripts, can be hundreds of MB); only the small .md result tables are tracked
+research_data/*
+!research_data/*.md
 # python
 venv/
 .venv/
 __pycache__/
 *.pyc
 .pytest_cache/
+# clean fixtures used by the tests (not runtime state)
+!test_fixtures/state.json
+!test_fixtures/journal.csv

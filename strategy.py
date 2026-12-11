@@ -18,10 +18,11 @@ import numpy as np
 
 # ---------------- IMMUTABLE FLOOR RULES (the bot may never change these) ----------------
 FLOOR = {
-    "hard_floor": 700.0,       # equity must never go below this ($1,000 start bankroll)
-    "sizing_floor": 720.0,     # risk budget is computed against this ($20 slippage margin over 700)
-    "halt_level": 750.0,       # equity <= this -> liquidate everything, halt permanently
-    "defensive_level": 800.0,  # equity < this -> no new buys, only holds/sells
+    "hard_floor": 7000.0,      # equity must never go below this ($10,000 paper bankroll; the owner Dec 8 2026,
+                               # 10x the earlier $1,000/$700 levels)
+    "sizing_floor": 7200.0,    # risk budget is computed against this ($200 slippage margin over 7,000)
+    "halt_level": 7500.0,      # equity <= this -> liquidate everything, halt permanently
+    "defensive_level": 8000.0, # equity < this -> no new buys, only holds/sells
 }
 
 # Assumed WORST single-period loss for each asset between two bot runs (overnight gap + a full
@@ -37,7 +38,7 @@ GAP_RISK = {
 }
 DEFAULT_GAP = 0.50   # any single stock: assume it can gap down 50% between runs
 
-# ---------------- ADJUSTABLE PARAMETERS (defaults; runtime values come from state.json) -------
+# ---------------- ADJUSTABLE PARAMETERS (defaults; live values come from state.json) -------
 DEFAULT_PARAMS = {
     "universe": ["SPY", "QQQ", "IWM", "EFA", "TLT", "IEF", "GLD"],
     "top_n": 2,
@@ -45,7 +46,7 @@ DEFAULT_PARAMS = {
     "mom_lookbacks": [21, 63, 126, 252],
     "rebalance": "weekly",          # weekly (first trading day of week) or monthly
     "max_invested_frac": 0.98,      # keep >=2% cash for rounding / fees
-    "min_trade_usd": 10.0,          # ignore trades smaller than this (Alpaca min notional is $1)
+    "min_trade_usd": 100.0,         # ignore trades smaller than this (Alpaca min notional is $1)
     "drift_frac": 0.05,             # ignore rebalance drift smaller than 5% of equity
 }
 
@@ -82,7 +83,7 @@ def risk_budget_scale(weights: dict[str, float], equity: float, reserved: float 
     """Scale factor k (0..1) so that sum(k * w_i * equity * gap_i) <= equity - sizing_floor.
 
     i.e. even if EVERY held position simultaneously suffers its assumed worst gap, equity stays
-    at or above the sizing floor ($720)."""
+    at or above the sizing floor ($7,200)."""
     cushion = equity - FLOOR["sizing_floor"] - reserved   # reserved = worst-case loss of other sleeves
     if cushion <= 0:
         return 0.0

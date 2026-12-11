@@ -55,7 +55,7 @@ def test_halt_at_750():
     tmp, fk = T.setup({"SPY", "QQQ"}, T.PR)
     alerts.FILE = tmp / "alerts.jsonl"
     assert rd.run(T.Args()) == 0
-    for k in fk.prices: fk.prices[k] = 60.0         # equity well below $750
+    for k in fk.prices: fk.prices[k] = 60.0         # equity well below $7,500
     mon.cycle(fk, CLOCK)
     s = T.st_(tmp)
     assert s["halted"] and not s["virtual_bankroll"]["positions"]

@@ -6,14 +6,16 @@
 
 ## What it is
 
-A Python desk that runs once a morning against an [Alpaca](https://alpaca.markets) **paper** account and trades a virtual **$1,000** bankroll with a **$700** floor. It has two "sleeves" that share that bankroll and the same floor rules:
+A Python desk that runs once a morning against an [Alpaca](https://alpaca.markets) **paper** account and trades a virtual **$10,000** bankroll with a **$7,000** floor (the defaults were rescaled 10x from $1,000/$700 for the paper test; every dollar figure lives in `strategy.py`/`catalyst.py` and can be changed). It has two main "sleeves" plus two **experimental, paper-only** ones. All share that bankroll and the same floor rules:
 
 | sleeve | idea | cadence |
 |---|---|---|
 | **Trend** | weekly dual momentum over 7 ETFs, risk-sized so the floor can't be breached by an assumed worst-case gap | rebalance weekly, exits checked daily |
 | **Catalyst** | fresh positive news on X (found with Grok live search) **confirmed on the tape** by price and volume, small swing trades with a stop and target | one scan around 9:50 AM ET, entries about 10:00 AM ET |
+| **Intraday** (experimental) | first 5-minute bar of 9 megacaps closes green, buy with a stop at the bar's low, flat by 15:55 ET | `intraday.py`, a background process, entries 9:35 to 9:45 ET |
+| **Options** (experimental) | weekly SPY iron condor, 16-delta shorts, **$5-wide wings**, defined risk, 1 contract | `options.py`, a background process, entries 10:15 to 14:00 ET, at most one a week |
 
-A background `monitor.py` (no LLM, no API calls to X or xAI) enforces stops, targets and the floor every 2 minutes during market hours. It never buys.
+A background `monitor.py` (no LLM, no API calls to X or xAI) enforces stops, targets and the floor every 2 minutes during market hours. It never buys. `start_monitor.sh` starts it together with `intraday.py` and `options.py`.
 
 ## The two strategies
 
@@ -22,8 +24,18 @@ A background `monitor.py` (no LLM, no API calls to X or xAI) enforces stops, tar
 **Catalyst sleeve** (`catalyst.py`, selection spec in `CATALYST_PLAYBOOK.md`). Universe: S&P 100 stocks plus the SPDR sector ETFs and SMH, long only.
 1. *Scan:* Grok looks for fresh, positive, credibly sourced catalysts on X (earnings beat-and-raise, analyst upgrade, material contract/deal, product or approval, sector move, regulatory relief), with explicit disqualifiers (guidance cut, dilution, short report, meme chatter, binary event within 2 sessions…). At most 5 candidates.
 2. *Confirm on the tape* (Alpaca IEX data, at least 15 minutes after the open): gap up **+3% to +10%**, up no more than 10% on the day, **holding the gap** (price ≥ open − 0.5%), projected relative volume **≥ 2×**, previous close above its 20-day average, price ≥ $10. **If the tape doesn't agree, nothing is bought.**
-3. *Size:* max 2 positions, each at most 25% of equity and **$250** (so a 6% stop risks at most $15; total catalyst stop-risk ≤ $30), further limited by the floor cushion left after the trend sleeve.
+3. *Size:* max 2 positions, each at most 25% of equity and **$2,500** (so a 6% stop risks at most $150; total catalyst stop-risk ≤ $300), further limited by the floor cushion left after the trend sleeve.
 4. *Exit:* stop **−6%** (a resting stop order at Alpaca, GTC for whole shares), target **+10%**, max hold **5 sessions**, 5-day re-entry cooldown. No trailing stop (the backtest showed it hurt).
+
+## Experimental sleeves (paper only, forward tests, not edges)
+
+Both were added on request, researched first (published strategies, GitHub examples, X posts, own backtests), and both are **forward tests that refuse to run unless `environment` is `paper`**. Details: `RULEBOOK.md` sections 4c and 4d.
+
+**Intraday sleeve** (`intraday.py`; research in `intraday_research_results.md` from `intraday_research.py`, `intraday_s6_selection.py`, `intraday_sector_cap.py`). Buys up to 2 of 9 megacaps whose first 5-minute bar closed green (largest first-bar gain first), stop at that bar's low, no target, flat by 15:55 ET, at most $2,000 and $50 of risk per position, a $150 daily loss limit, and a kill switch (40 trades averaging ≤ 0, or −$400). **None of the 12 intraday variants tested was positive after costs out of sample**, including this one; a one-stock-per-sector cap also did not help in the held-out year. It exists to measure real fills, not because an edge was found.
+
+**Options sleeve** (`options.py`, `options_model.py`; research in `options_research_results.md` from `options_research.py`, `options_realcheck.py`, `options_width_research.py`). A weekly SPY iron condor (16-delta shorts, **$5 wings**, 5 to 9 days to expiry, credit ≥ $0.60, skips high-volatility and ex-dividend weeks), defined risk only, closed at a 50% profit target or the day before expiry, **no price stop by default** (a 2x stop fired on ~37% of trades, mostly on spikes that reversed, and turned the model negative; `options.params.stop_mult` restores it). Max loss is capped at $500 per trade and $1,000 in total, and every open spread counts at 100% of its max loss in the floor check. At $1 wide, costs ate about 31% of the credit and everything lost. At $5 wide the model and real option bars are modestly positive but thin (the 2006 to 2025 model: about +$15 per trade; real bars since Dec 2025: about +$11 per trade), so treat it as unproven.
+
+**Shared plumbing.** `desk_lock.py` records who holds the lock; the monitor, intraday and options processes wait briefly for it instead of skipping a cycle. The options process releases the lock while waiting for fills, spaces failed entry attempts at least 30 minutes apart (3 a day at most), and walks its limit price from mid toward the natural price, never below the minimum credit. A working order is recorded so a restart can adopt or cancel it.
 
 ## Risk rules
 
@@ -31,11 +43,11 @@ These are in `strategy.py` (`FLOOR`) and pinned by tests:
 
 | equity | what happens |
 |---|---|
-| ≥ $800 | normal |
-| < $800 | **defensive**: no new buys |
-| ≤ $750 | **halt**: sell everything, `halted: true`, never trade again until a human edits `state.json` |
-| $720 | sizing floor: every position is sized so that, if **every** holding hit its assumed worst-case gap at once, equity would still be ≥ $720 |
-| $700 | hard floor |
+| ≥ $8,000 | normal |
+| < $8,000 | **defensive**: no new buys |
+| ≤ $7,500 | **halt**: sell everything, `halted: true`, never trade again until a human edits `state.json` |
+| $7,200 | sizing floor: every position is sized so that, if **every** holding hit its assumed worst-case gap at once, equity would still be ≥ $7,200 |
+| $7,000 | hard floor |
 
 Assumed worst-case gaps: SPY 30%, QQQ 35%, IWM 35%, EFA 30%, GLD 20%, TLT 15%, IEF 8%, sector ETFs 30% (SMH 35%), **any single stock 50%**. Risk shrinks automatically as equity falls toward the floor (CPPI-style). Other protections: any API/data/account error means **no buys**; order POSTs are never auto-retried; a broker/ledger position mismatch disables buys and never oversells; floor check runs first on every run. **Residual risk:** a move beyond the assumed gaps, a broker failure, or several missed runs in a crash could still breach the floor. A floor is a rule in code, not a guarantee.
 
@@ -75,13 +87,13 @@ All numbers below are copied from the result files in this repo; regenerate with
   │  or a Grok Bot routine ─┘        .json              3 catalyst sleeve:                    · books stop fills    │
   │   (X connector)                  (untrusted         · confirm on tape (Alpaca data)       · stop / target /     │
   │                                   proposals)        · size within floor cushion             max-hold exits      │
-  │                                                     · buy + resting stop                  · HALT at ≤ $750      │
+  │                                                     · buy + resting stop                  · HALT at ≤ $7,500      │
   │                                                     4 journal.csv / trades.csv / state    · never buys          │
   └──────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
                           shared: state.json (virtual bankroll) · desk.lock · Alpaca PAPER REST only
 ```
 
-Files: `strategy.py` (rules, floor, sizing), `signals.py` (trend signals), `catalyst.py` (confirmation, sizing, exits), `run_daily.py` (the daily run), `monitor.py` (intraday), `alpaca_client.py` (paper-only REST adapter), `xai_catalyst_scan.py` (catalyst source), `record.py`/`review.py` (journal, bounded monthly self-review), tests, research scripts. Full list: `RUN_SHEET.md`.
+Files: `strategy.py` (rules, floor, sizing), `signals.py` (trend signals), `catalyst.py` (confirmation, sizing, exits), `run_daily.py` (the daily run), `monitor.py` (stops and floor), `intraday.py` and `options.py` (experimental sleeves), `alpaca_client.py` (paper-only REST adapter), `xai_catalyst_scan.py` (catalyst source), `record.py`/`review.py` (journal, bounded monthly self-review), tests, research scripts. Full list: `RUN_SHEET.md`.
 
 ## Setup
 
@@ -129,7 +141,7 @@ There is no live-trading code path. `alpaca_client.py` contains only the Alpaca 
 
 ## Tests
 
-`venv/bin/python -m pytest -q` runs offline tests with a fake broker (no network, no keys): the floor/risk-budget math, stop/target/max-hold exits, tape confirmation boundaries, sizing caps and cooldown, halt behavior, the monitor, the ledger, the paper-only guarantees, and the xAI scan's parsing and validation.
+`venv/bin/python -m pytest -q` runs offline tests with a fake broker (no network, no keys): the floor/risk-budget math, stop/target/max-hold exits, tape confirmation boundaries, sizing caps and cooldown, halt behavior, the monitor, the ledger, the intraday and options sleeves (entries, exits, kill switches, the lock-free fill handling, floor accounting), the paper-only guarantees, and the xAI scan's parsing and validation. Tests use the clean fixtures in `test_fixtures/` and never touch your `state.json`.
 
 ## Known limitations
 
@@ -139,6 +151,8 @@ There is no live-trading code path. `alpaca_client.py` contains only the Alpaca 
 - The premarket study downloads SIP bars (`premarket_data.py`), which needs an Alpaca data plan that allows them; the live desk itself only uses the free IEX feed.
 - Linux only for the monitor. The Alpaca paper account may be reset at any time; the desk will see a position mismatch and stop buying until you reconcile `virtual_bankroll` in `state.json`.
 - `xai_catalyst_scan.py` can get expensive: one 3-turn live test cost about $1.05 after crossing the 200k long-context threshold. The daily cost cap, `XAI_MAX_TURNS` and the printed cost are your guards; none is a hard limit set at xAI, so also set a spending limit in the xAI console.
+
+- The intraday and options sleeves are experiments with thin or negative evidence (see above); the real-bar options sample in particular is small. Alpaca's options data is the free indicative feed, so measured fills against mid are the real test.
 
 ## License
 
